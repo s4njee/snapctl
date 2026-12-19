@@ -50,6 +50,8 @@ The [Mac SSH workflow](README.md#hardware-window-probe) starts a fixture in the 
 
 KDE Plasma Wayland approved a generated test window through the ScreenCast portal. The RX 9070 XT encoded 178 frames in 6.003 seconds using VA-API H.264 with DMA-BUF input. The same picker produced a 520×320 PNG. Cancelling produced no file, a stale restore token prompted for a fresh selection, and closing the window released the stream so the picker could be reopened. Window-specific tests used only the generated pattern.
 
+Plasma registered the Linux tray through StatusNotifierItem. Tray actions saved two screenshots, reused the first session's grant on the second shot, and produced a 60.000-second hardware H.264 clip with 1,801 decoded frames. The isolated login toggle passed desktop entry validation, and the standalone capture bar remained available without a tray watcher.
+
 Linux live audio used a temporary PipeWire microphone-class source and a separate playback monitor. FFmpeg decoded the 440 Hz microphone tone and 880 Hz playback tone in separate recordings, with the other tone below 0.01% of the selected tone's amplitude. The input test measured −17.5 dBFS, verified a 6 dB gain change, and confirmed silence when muted. A missing default microphone returned an error without falling back to monitor audio. No physical microphone was available. With Both selected, the five-second Opus track contained both tones. With Off selected, FFprobe reported no audio track.
 
 ## Product and design
@@ -103,7 +105,7 @@ Use the current local `xcalibur` working tree as the visual reference. The live 
 
 ### E03 · Tray, shortcuts and session control — M1
 
-- [ ] **E03.1** As a user, I can start a screenshot or recording directly from the tray, reuse the last valid source, open Recents or quit. Implement Linux StatusNotifierItem and a visible fallback when the desktop has no tray host. Offer opt-in launch at login.
+- [x] **E03.1** As a user, I can start a screenshot or recording directly from the tray, reuse the last valid source, open Recents or quit. Implement Linux StatusNotifierItem and a visible fallback when the desktop has no tray host. Offer opt-in launch at login.
 - [ ] **E03.2** As a frequent user, I can rebind screenshot, start/stop, pause/resume and mic mute. Detect conflicts and rejected [GlobalShortcuts portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.GlobalShortcuts.html) bindings. Keep controls reachable when global shortcuts are unavailable.
 - [ ] **E03.3** As a presenter, I can start immediately or after 3, 5 or 10 seconds, pause, resume and stop from any control. Repeated commands never start two writers. Quit during capture offers to finalize or keep recording. Hide controls from output where supported and offer an off-source placement otherwise.
 

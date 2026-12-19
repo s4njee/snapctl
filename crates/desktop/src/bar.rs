@@ -106,6 +106,8 @@ pub struct CaptureBar {
     previous: Choices,
     busy: bool,
     message: Option<String>,
+    #[cfg(target_os = "linux")]
+    portal: std::sync::Arc<std::sync::Mutex<snapctl_capture::PreviousSource>>,
 }
 
 impl CaptureBar {
@@ -113,8 +115,19 @@ impl CaptureBar {
         let root = cx.focus_handle();
         window.focus(&root, cx);
         let view = cx.weak_entity();
-        window.on_window_should_close(cx, move |_, cx| {
-            view.upgrade().is_none_or(|bar| !bar.read(cx).busy)
+        window.on_window_should_close(cx, move |_window, cx| {
+            if view.upgrade().is_some_and(|bar| bar.read(cx).busy) {
+                return false;
+            }
+            #[cfg(target_os = "linux")]
+            if cx
+                .try_global::<crate::tray::TrayState>()
+                .is_some_and(|state| state.0)
+            {
+                _window.minimize_window();
+                return false;
+            }
+            true
         });
         Self {
             root,
@@ -125,10 +138,46 @@ impl CaptureBar {
             previous: Choices::default(),
             busy: false,
             message: None,
+            #[cfg(target_os = "linux")]
+            portal: Default::default(),
         }
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn start_from_tray(
+        &mut self,
+        recording: bool,
+        window: &mut GpuiWindow,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.busy {
+            self.choices.recording = recording;
+            self.activate_with_restore(Start, window, cx, true);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn is_busy(&self) -> bool {
+        self.busy
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn show_message(&mut self, message: String, cx: &mut Context<Self>) {
+        self.message = Some(message);
+        cx.notify();
+    }
+
     fn activate(&mut self, button: Control, window: &mut GpuiWindow, cx: &mut Context<Self>) {
+        self.activate_with_restore(button, window, cx, false);
+    }
+
+    fn activate_with_restore(
+        &mut self,
+        button: Control,
+        window: &mut GpuiWindow,
+        cx: &mut Context<Self>,
+        _restore: bool,
+    ) {
         if button == Hide {
             window.minimize_window();
             return;
@@ -165,11 +214,21 @@ impl CaptureBar {
             let devices = cx
                 .global::<crate::audio_settings::AudioSettings>()
                 .devices();
+            #[cfg(target_os = "linux")]
+            let portal = std::sync::Arc::clone(&self.portal);
             let worker = cx.background_executor().spawn(async move {
+                #[cfg(target_os = "linux")]
+                let mut previous = portal
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("Source grant lock failed"))?;
+                #[cfg(target_os = "linux")]
+                if !_restore {
+                    previous.forget();
+                }
                 save(
                     req,
                     #[cfg(target_os = "linux")]
-                    devices,
+                    (devices, &mut previous),
                 )
             });
             cx.spawn(async move |this, cx| {
@@ -388,20 +447,27 @@ impl Render for CaptureBar {
     }
 }
 
+pub fn capture_folder() -> PathBuf {
+    std::env::var_os("SNAPCTL_OUTPUT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("captures"))
+}
+
 fn save(
     request: Request,
-    #[cfg(target_os = "linux")] devices: snapctl_capture::audio::AudioDevices,
+    #[cfg(target_os = "linux")] options: (
+        snapctl_capture::audio::AudioDevices,
+        &mut snapctl_capture::PreviousSource,
+    ),
 ) -> anyhow::Result<PathBuf> {
-    let folder = std::env::var_os("SNAPCTL_OUTPUT")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("captures"));
+    let folder = capture_folder();
     std::fs::create_dir_all(&folder)?;
     let timestamp = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)?
         .as_millis();
     let path = folder.join(format!("Snapctl-{timestamp}.{}", request.extension()));
     #[cfg(target_os = "linux")]
-    request.capture_linux(&path, None, devices)?;
+    request.capture_linux(&path, Some(options.1), options.0)?;
     #[cfg(not(target_os = "linux"))]
     request.capture(&path)?;
     Ok(path)

@@ -2,6 +2,10 @@
 mod audio_settings;
 mod bar;
 mod icons;
+#[cfg(target_os = "linux")]
+mod recents;
+#[cfg(target_os = "linux")]
+mod tray;
 
 use bar::CaptureBar;
 use gpui::{App, Bounds, QuitMode, WindowBounds, WindowOptions, prelude::*, px, size};
@@ -36,7 +40,8 @@ fn show(cx: &mut App) {
 }
 
 fn main() {
-    let smoke = std::env::args().nth(1).as_deref() == Some("--smoke-test");
+    let argument = std::env::args().nth(1);
+    let smoke = argument.as_deref() == Some("--smoke-test");
     let app = gpui_platform::application();
     app.on_reopen(show);
     app.run(move |cx| {
@@ -48,6 +53,10 @@ fn main() {
             QuitMode::LastWindowClosed
         });
         show(cx);
+        #[cfg(target_os = "linux")]
+        if !smoke {
+            tray::install(cx, argument.as_deref() == Some("--autostart"));
+        }
         if smoke {
             cx.spawn(async move |cx| {
                 for step in 0..5 {

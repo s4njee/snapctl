@@ -14,7 +14,7 @@ Choose Screenshot for a lossless PNG or Record for a fixed 60-second H.264 clip.
 
 Files go to `./captures/` unless you set `SNAPCTL_OUTPUT`. Tab and Shift-Tab move between visible controls. Enter or Space activates the focused control. With focus on the bar itself, Enter starts the current action. Escape restores the last submitted choices. Once the system picker opens, cancel selection there. This prototype has no early stop or pause control yet.
 
-Hide minimizes the bar. Restore it from the taskbar or Dock. Closing the last window quits the development build. To exercise the window lifecycle in a graphical session, run the following command. It opens a bar, removes it, opens it again, checks that repeated requests leave one window, navigates mode and audio controls with the keyboard, cancels and exits.
+On Linux, the tray starts screenshots and recordings, opens Recent Captures, and offers an opt-in Launch at Login toggle. Normal capture-bar requests open the picker. Tray requests can reuse the last matching source if the portal still permits it. Hide minimizes the bar, which can be restored from the taskbar or Dock. Closing the bar minimizes it when the Linux tray is available. To exercise the window lifecycle in a graphical session, run the following command. It opens a bar, removes it, opens it again, checks that repeated requests leave one window, navigates mode and audio controls with the keyboard, cancels and exits.
 
 ```sh
 cargo run --locked -p snapctl-desktop -- --smoke-test
