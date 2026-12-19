@@ -7,6 +7,8 @@ mod recents;
 #[cfg(target_os = "linux")]
 mod region_selector;
 #[cfg(target_os = "linux")]
+mod screenshot;
+#[cfg(target_os = "linux")]
 mod tray;
 
 use bar::CaptureBar;
@@ -48,7 +50,11 @@ fn main() {
     app.on_reopen(show);
     app.run(move |cx| {
         #[cfg(target_os = "linux")]
-        cx.set_global(audio_settings::AudioSettings::load());
+        {
+            cx.set_global(audio_settings::AudioSettings::load());
+            cx.set_global(screenshot::Settings::load());
+            cx.set_global(screenshot::ImageClipboard::default());
+        }
         cx.set_quit_mode(if smoke {
             QuitMode::Explicit
         } else {

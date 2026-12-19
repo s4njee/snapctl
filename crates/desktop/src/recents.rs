@@ -42,9 +42,11 @@ pub fn open(cx: &mut App) {
 
 impl Recents {
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        let captures = crate::bar::capture_folder();
+        let screenshots = cx.global::<crate::screenshot::Settings>().output_folder();
         let worker = cx
             .background_executor()
-            .spawn(async { scan().map_err(|error| error.to_string()) });
+            .spawn(async move { scan([captures, screenshots]).map_err(|error| error.to_string()) });
         cx.spawn(async move |view, cx| {
             let result = worker.await;
             let _ = view.update(cx, |recents, cx| {
@@ -56,26 +58,32 @@ impl Recents {
     }
 }
 
-fn scan() -> std::io::Result<Vec<PathBuf>> {
-    let folder = crate::bar::capture_folder();
-    if !folder.try_exists()? {
-        return Ok(Vec::new());
-    }
+fn scan(folders: [PathBuf; 2]) -> std::io::Result<Vec<PathBuf>> {
     let mut recent = Vec::new();
-    for entry in std::fs::read_dir(folder.canonicalize()?)? {
-        let entry = entry?;
-        if entry.file_type()?.is_file()
-            && entry
-                .path()
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .is_some_and(|ext| matches!(ext, "png" | "mkv" | "mp4"))
-        {
-            let modified = entry
-                .metadata()?
-                .modified()
-                .unwrap_or(SystemTime::UNIX_EPOCH);
-            recent.push((modified, entry.path()));
+    let mut visited = std::collections::HashSet::new();
+    for (index, folder) in folders.into_iter().enumerate() {
+        if !folder.try_exists()? || !visited.insert(folder.canonicalize()?) {
+            continue;
+        }
+        for entry in std::fs::read_dir(folder)? {
+            let entry = entry?;
+            if entry.file_type()?.is_file()
+                && (index == 0 || entry.file_name().to_string_lossy().starts_with("Snapctl-"))
+                && entry
+                    .path()
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| {
+                        matches!(ext, "png" | "jpg" | "webp" | "avif" | "mkv" | "mp4")
+                    })
+            {
+                let path = entry.path().canonicalize()?;
+                let modified = entry
+                    .metadata()?
+                    .modified()
+                    .unwrap_or(SystemTime::UNIX_EPOCH);
+                recent.push((modified, path));
+            }
         }
     }
     recent.sort_unstable_by(|first, second| second.cmp(first));

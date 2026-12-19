@@ -52,6 +52,8 @@ KDE Plasma Wayland approved a generated test window through the ScreenCast porta
 
 At 125% Plasma scaling, dragging, resizing and nudging a region produced the 203×131 PNG shown in the selector. A test recording of an odd crop decoded to 204×132 with one black row and column of padding and 121 hardware-encoded H.264 frames. Automated tests compared the crop pixel by pixel for landscape and rotated fixtures and exercised a negative logical origin at fractional scale.
 
+A separate Wayland client pasted the 203×131 PNG from a tray-started region screenshot. Copy-only created no output directory. Reusing the last region with Both produced a WebP and a clipboard PNG with identical decoded pixels. After restart, Save used the remembered folder and libavif decoded the 650×400 AVIF. A 101×79 color and alpha fixture round-tripped exactly in PNG and WebP, preserved alpha within two channel levels in AVIF, and verified JPEG's white compositing.
+
 The Wayland cursor toggle was verified against a fixed-color window. A decoded crop around the cursor changed 165 luminance samples when enabled. Closing the source during a recording finalized 52 H.264 frames and 85 Opus packets in a 1.70-second file. Closing a paused source also preserved a playable 1.17-second two-track file. A two-pause regression run ended with audio and video packet timestamps within 10 ms, with largest packet gaps of 38 ms and 50 ms respectively.
 
 Plasma registered the Linux tray through StatusNotifierItem. Tray actions saved two screenshots, reused the first session's grant on the second shot, and produced a 60.000-second hardware H.264 clip with 1,801 decoded frames. The isolated login toggle passed desktop entry validation, and the standalone capture bar remained available without a tray watcher.
@@ -122,7 +124,7 @@ Use the current local `xcalibur` working tree as the visual reference. The live 
 
 ### E05 · Screenshots and clipboard — M1
 
-- [ ] **E05.1** As a user, I can copy, save or do both in a single capture. Default to lossless PNG, remember the destination and offer JPEG, WebP and AVIF. Validate dimensions, transparency where supported, clipboard paste and color using known fixtures.
+- [x] **E05.1** As a user, I can copy, save or do both in a single capture. Default to lossless PNG, remember the destination and offer JPEG, WebP and AVIF. Validate dimensions, transparency where supported, clipboard paste and color using known fixtures.
 - [ ] **E05.2** As a user, I can take a delayed shot of an open menu without including the capture bar. Show a dismissible preview with Copy, Save As, Edit and Reveal. A clipboard-only capture leaves no permanent Snapctl history or thumbnail.
 - [ ] **E05.3** As a user, I can choose a folder and filename template. Two shots in the same second get distinct names. If a destination becomes unwritable, retain the image while I choose another folder.
 

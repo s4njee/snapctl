@@ -1,4 +1,6 @@
 use crate::icons;
+#[cfg(target_os = "linux")]
+use crate::screenshot::{self, Destination, ImageClipboard, Settings as ScreenshotSettings};
 use gpui::{
     Context, Div, FocusHandle, FontWeight, KeyDownEvent, Stateful, Window as GpuiWindow, div,
     prelude::*, px, rgb,
@@ -37,6 +39,16 @@ enum Control {
     #[cfg(target_os = "linux")]
     Input,
     #[cfg(target_os = "linux")]
+    CopyShot,
+    #[cfg(target_os = "linux")]
+    SaveShot,
+    #[cfg(target_os = "linux")]
+    BothShot,
+    #[cfg(target_os = "linux")]
+    ShotFormat,
+    #[cfg(target_os = "linux")]
+    ShotFolder,
+    #[cfg(target_os = "linux")]
     Pause,
     Start,
 }
@@ -61,6 +73,16 @@ const CONTROLS: &[Control] = &[
     Both,
     #[cfg(target_os = "linux")]
     Input,
+    #[cfg(target_os = "linux")]
+    CopyShot,
+    #[cfg(target_os = "linux")]
+    SaveShot,
+    #[cfg(target_os = "linux")]
+    BothShot,
+    #[cfg(target_os = "linux")]
+    ShotFormat,
+    #[cfg(target_os = "linux")]
+    ShotFolder,
     #[cfg(target_os = "linux")]
     Pause,
     Start,
@@ -117,7 +139,7 @@ impl Choices {
             #[cfg(target_os = "linux")]
             Cursor => self.include_cursor = !self.include_cursor,
             #[cfg(target_os = "linux")]
-            Input | Delay | Pause => (),
+            Input | Delay | Pause | CopyShot | SaveShot | BothShot | ShotFormat | ShotFolder => (),
             Hide | Start => (),
         }
     }
@@ -215,6 +237,49 @@ impl CaptureBar {
     }
 
     #[cfg(target_os = "linux")]
+    fn change_screenshot_settings(
+        &mut self,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut ScreenshotSettings),
+    ) {
+        let settings = cx.global_mut::<ScreenshotSettings>();
+        change(settings);
+        self.message = settings
+            .save()
+            .err()
+            .map(|error| format!("Could not remember screenshot settings. {error}"));
+        cx.notify();
+    }
+
+    #[cfg(target_os = "linux")]
+    fn choose_screenshot_folder(&self, cx: &mut Context<Self>) {
+        let pick = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Choose screenshot folder".into()),
+        });
+        cx.spawn(async move |bar, cx| {
+            let result = pick.await.unwrap_or_else(|error| Err(error.into()));
+            let _ = bar.update(cx, |bar, cx| match result {
+                Ok(Some(paths)) => {
+                    if let Some(folder) = paths.into_iter().next() {
+                        bar.change_screenshot_settings(cx, |settings| {
+                            settings.folder = Some(folder)
+                        });
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    bar.message = Some(format!("Could not choose screenshot folder. {error}"));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    #[cfg(target_os = "linux")]
     pub fn request_quit(&mut self, window: &mut GpuiWindow, cx: &mut Context<Self>) {
         if !self.busy {
             cx.quit();
@@ -292,6 +357,25 @@ impl CaptureBar {
         if button == Input {
             cx.defer(crate::audio_settings::open);
             return;
+        }
+        #[cfg(target_os = "linux")]
+        match button {
+            CopyShot | SaveShot | BothShot | ShotFormat => {
+                self.change_screenshot_settings(cx, |settings| match button {
+                    CopyShot => settings.destination = Destination::Copy,
+                    SaveShot => settings.destination = Destination::Save,
+                    BothShot => settings.destination = Destination::Both,
+                    ShotFormat => settings.format = settings.format.next(),
+                    _ => unreachable!(),
+                });
+                window.focus(&self.focus[button as usize], cx);
+                return;
+            }
+            ShotFolder => {
+                self.choose_screenshot_folder(cx);
+                return;
+            }
+            _ => {}
         }
         self.message = None;
         if button == Start {
@@ -400,6 +484,10 @@ impl CaptureBar {
             } else {
                 None
             };
+            #[cfg(target_os = "linux")]
+            let screenshot_settings = cx.global::<ScreenshotSettings>().clone();
+            #[cfg(target_os = "linux")]
+            let clipboard = cx.global::<ImageClipboard>().clone();
             let worker = cx.background_executor().spawn(async move {
                 #[cfg(target_os = "linux")]
                 let mut previous = portal
@@ -409,17 +497,30 @@ impl CaptureBar {
                 if !_restore {
                     previous.forget();
                 }
-                save(
+                #[cfg(target_os = "linux")]
+                let options = LinuxOptions {
+                    previous: Some(&mut previous),
+                    devices,
+                    control: Some(control),
+                    include_cursor,
+                    region_selector,
+                };
+                #[cfg(target_os = "linux")]
+                if req.seconds.is_none() {
+                    return screenshot::capture(req, options, &screenshot_settings, &clipboard)
+                        .map(screenshot::Delivery::message);
+                }
+                let (path, outcome) = save(
                     req,
                     #[cfg(target_os = "linux")]
-                    LinuxOptions {
-                        previous: Some(&mut previous),
-                        devices,
-                        control: Some(control),
-                        include_cursor,
-                        region_selector,
-                    },
-                )
+                    options,
+                )?;
+                Ok::<_, anyhow::Error>(match outcome {
+                    CaptureOutcome::SourceEnded => {
+                        format!("Source closed. Saved to {}", path.display())
+                    }
+                    CaptureOutcome::Complete => format!("Saved to {}", path.display()),
+                })
             });
             cx.spawn(async move |this, cx| {
                 let result = worker.await;
@@ -438,12 +539,7 @@ impl CaptureBar {
                         }
                     }
                     bar.message = Some(match result {
-                        Ok((path, CaptureOutcome::SourceEnded)) => {
-                            format!("Source closed. Saved to {}", path.display())
-                        }
-                        Ok((path, CaptureOutcome::Complete)) => {
-                            format!("Saved to {}", path.display())
-                        }
+                        Ok(message) => message,
                         Err(err) => {
                             eprintln!("{err:#}");
                             format!("{err}")
@@ -496,6 +592,8 @@ impl CaptureBar {
 
     fn button(&self, control: Control, cx: &mut Context<Self>) -> Stateful<Div> {
         let req = self.choices.request();
+        #[cfg(target_os = "linux")]
+        let screenshot = cx.global::<ScreenshotSettings>();
         let (label, glyph, selected) = match control {
             Screenshot => ("Screenshot", Some(icons::CAMERA), !self.choices.recording),
             Record => ("Record", Some(icons::VIDEO), self.choices.recording),
@@ -513,6 +611,16 @@ impl CaptureBar {
             Both => ("Both", None, req.audio == Audio::Both),
             #[cfg(target_os = "linux")]
             Input => ("Devices", None, false),
+            #[cfg(target_os = "linux")]
+            CopyShot => ("Copy", None, screenshot.destination == Destination::Copy),
+            #[cfg(target_os = "linux")]
+            SaveShot => ("Save", None, screenshot.destination == Destination::Save),
+            #[cfg(target_os = "linux")]
+            BothShot => ("Both", None, screenshot.destination == Destination::Both),
+            #[cfg(target_os = "linux")]
+            ShotFormat => (screenshot.format.label(), None, false),
+            #[cfg(target_os = "linux")]
+            ShotFolder => ("Folder…", None, false),
             Hide => ("Hide", None, false),
             #[cfg(target_os = "linux")]
             Delay => (
@@ -548,6 +656,7 @@ impl CaptureBar {
             Start if self.control.is_some() => (
                 match self.control.as_ref().unwrap().status().phase {
                     Phase::Selecting | Phase::Countdown => "Cancel",
+                    Phase::Recording if !self.choices.recording => "Cancel",
                     Phase::Recording | Phase::Paused => "Stop",
                     Phase::Finalizing => "Saving…",
                 },
@@ -558,6 +667,9 @@ impl CaptureBar {
             #[cfg(target_os = "linux")]
             Start if self.choices.recording => ("Record", None, false),
             Start if self.choices.recording => ("Record 60 s", None, false),
+            #[cfg(target_os = "linux")]
+            Start => ("Capture", None, false),
+            #[cfg(not(target_os = "linux"))]
             Start => ("Capture PNG", None, false),
         };
         let disabled = self.busy && control != Hide;
@@ -652,6 +764,7 @@ impl Render for CaptureBar {
                     "Starting in {} s",
                     status.remaining.as_secs_f64().ceil() as u64
                 ),
+                Phase::Recording if !self.choices.recording => "Capturing screenshot…".into(),
                 Phase::Recording => {
                     format!("Recording {:02}:{:02} · {audio}", time / 60, time % 60)
                 }
@@ -731,7 +844,20 @@ impl Render for CaptureBar {
                                         )
                                     })
                                     .when(!self.choices.recording && !self.busy, |s| {
-                                        s.child("PNG  ·  Lossless image")
+                                        #[cfg(target_os = "linux")]
+                                        {
+                                            s.children(
+                                                [
+                                                    CopyShot, SaveShot, BothShot, ShotFormat,
+                                                    ShotFolder,
+                                                ]
+                                                .map(|btn| self.button(btn, cx)),
+                                            )
+                                        }
+                                        #[cfg(not(target_os = "linux"))]
+                                        {
+                                            s.child("PNG  ·  Lossless image")
+                                        }
                                     }),
                             )
                             .child(
