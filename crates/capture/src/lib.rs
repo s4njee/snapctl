@@ -1,0 +1,136 @@
+//! M0 synchronous capture adapter. Call on a worker, never on the GPUI event loop.
+use anyhow::{Context, Result, ensure};
+use std::path::Path;
+
+#[cfg(target_os = "linux")]
+mod linux;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    Window,
+    Display,
+    CenterRegion,
+    #[cfg(target_os = "macos")]
+    Fixture,
+    #[cfg(target_os = "linux")]
+    XWindow(u32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Audio {
+    Off,
+    Microphone,
+    System,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Request {
+    pub source: Source,
+    pub audio: Audio,
+    /// None selects a single PNG.
+    pub seconds: Option<u32>,
+    pub force_copy: bool,
+}
+
+impl Request {
+    pub fn extension(self) -> &'static str {
+        if self.seconds.is_none() {
+            "png"
+        } else if cfg!(target_os = "macos") {
+            "mov"
+        } else {
+            "mkv"
+        }
+    }
+
+    pub fn capture(self, output: &Path) -> Result<()> {
+        ensure!(
+            self.seconds.is_none_or(|s| (1..=3600).contains(&s)),
+            "duration must be 1–3600 seconds"
+        );
+        ensure!(!output.try_exists()?, "destination already exists");
+        let parent = output
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let dir = tempfile::Builder::new()
+            .prefix(".snapctl-")
+            .tempdir_in(parent)
+            .context("create capture directory")?;
+        let stage = dir.path().join(format!("clip.{}", self.extension()));
+        #[cfg(target_os = "linux")]
+        linux::capture(self, &stage)?;
+        #[cfg(target_os = "macos")]
+        self.mac(&stage)?;
+        ensure!(stage.metadata()?.len() > 0, "empty capture");
+        // Publish on the same filesystem, without replacing a file created while recording.
+        std::fs::hard_link(&stage, output).context("publish capture")?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn mac(self, path: &Path) -> Result<()> {
+        let result = std::process::Command::new(concat!(env!("OUT_DIR"), "/snapctl-sck"))
+            .arg(path)
+            .arg(match self.source {
+                Source::Fixture => "fixture",
+                Source::Window => "window",
+                Source::Display => "display",
+                Source::CenterRegion => "region",
+            })
+            .arg(self.seconds.unwrap_or_default().to_string())
+            .arg(if self.force_copy { "copy" } else { "direct" })
+            .arg(match self.audio {
+                Audio::Off => "off",
+                Audio::Microphone => "mic",
+                Audio::System => "system",
+            })
+            .arg(self.extension())
+            .output()
+            .context("launch ScreenCaptureKit bridge")?;
+        ensure!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr).trim()
+        );
+        print!("{}", String::from_utf8_lossy(&result.stdout));
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn does_not_overwrite_an_existing_destination() -> Result<()> {
+        let file = tempfile::NamedTempFile::new()?;
+        std::fs::write(file.path(), b"keep")?;
+        let request = Request {
+            source: Source::Display,
+            seconds: Some(60),
+            audio: Audio::Off,
+            force_copy: false,
+        };
+        assert!(request.capture(file.path()).is_err());
+        assert_eq!(std::fs::read(file.path())?, b"keep");
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires a logged-in graphical session"]
+    fn mac_window_png() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("test.png");
+        Request {
+            source: Source::Fixture,
+            seconds: None,
+            audio: Audio::Off,
+            force_copy: false,
+        }
+        .capture(&path)?;
+        assert!(std::fs::read(path)?.starts_with(b"\x89PNG\r\n\x1a\n"));
+        Ok(())
+    }
+}

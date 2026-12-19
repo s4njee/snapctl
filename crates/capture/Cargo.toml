@@ -1,0 +1,13 @@
+[package]
+name = "snapctl-capture"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow = "1"
+tempfile = "3"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ashpd = { version = "0.13", default-features = false, features = ["async-io", "screencast"] }
+gst = { package = "gstreamer", version = "0.25" }
+futures-lite = "2"

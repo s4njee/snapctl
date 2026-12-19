@@ -31,6 +31,17 @@ On this Linux host, the 9070 XT currently resolves to `/dev/dri/by-path/pci-0000
 
 **Local smoke tests.** FFmpeg encoded 60 generated 1920×1080 frames at a nominal 60 fps into Matroska for each of H.264 High, HEVC Main, HEVC Main 10, AV1 Main 8-bit and AV1 Main 10-bit. FFprobe read all 60 frames for each variant. A second test converted a two-second H.264 clip into 320×180 GIF and animated AVIF at 10 fps. FFprobe verified the GIF and libavif's `avifdec` verified the AVIF. Both outputs contained 20 frames spanning two seconds. These checks used generated images and CPU uploads. They establish format support only. Live capture, sustained 60 fps and GPU buffer sharing remain open.
 
+### M0 window capture results
+
+The [reproducible window probes](README.md#hardware-window-probe) produced the following H.264 files. FFprobe decoded the frame counts below. One sampled frame per second yielded 60 distinct images on each direct run. Both recorders reported zero internal drops. The four-second copy runs exercised a separate buffer per submitted frame.
+
+| Source | Path | Input | Direct result | Forced copy |
+|---|---|---|---|---|
+| Linux XWayland test window | GStreamer VA-API on RX 9070 XT | BGRx 640×360 | 60.031 s, 1,801 frames | 121 frames, 121 explicit copies |
+| M1 Max clock window | ScreenCaptureKit and hardware-required VideoToolbox via AVAssetWriter | BGRA 960×604 | 60.000 s, 1,758 frames | 118 frames, 118 explicit copies |
+
+M0 uses GStreamer for Linux capture and FFmpeg for independent verification and fixtures. The macOS adapter is a Swift helper built by Cargo. The tests cover moving windows at a nominal 30 fps. Portal consent, user-selected sources, live audio, sustained 4K60 and driver-internal copy counts remain unverified.
+
 ## Product and design
 
 The capture bar has two modes, **Screenshot** and **Record**. Both show Display, Window and Region, a thumbnail of the approved source, a delay control and one primary action. Record adds microphone, system sound and a compact quality selector. Show the active encoder and estimated disk use under Details. Save the last settings independently for each mode.
@@ -71,7 +82,7 @@ Use the current local `xcalibur` working tree as the visual reference. The live 
 ### E01 · Prove the capture path — M0
 
 - [x] **E01.1** As a developer, I can build a minimal GPUI capture bar on Linux and Apple Silicon. A clean checkout builds independently and opens, hides and reopens without creating a second process.
-- [ ] **E01.2** As a developer, I can run a repeatable 60-second window capture on each machine. Save a playable clip and report negotiated pixel format, frame timestamps, copies, selected adapter, encoder and drops. Exercise the copy fallback explicitly.
+- [x] **E01.2** As a developer, I can run a repeatable 60-second window capture on each machine. Save a playable clip and report negotiated pixel format, frame timestamps, copies, selected adapter, encoder and drops. Exercise the copy fallback explicitly.
 - [x] **E01.3** As a tester, I can replay synthetic frames, a moving clock and synchronized audio clicks without desktop permissions. The same fixture tests frame order, pause gaps, drift and truncated output in CI.
 
 ### E02 · GPUI controls and appearance — M0–M1

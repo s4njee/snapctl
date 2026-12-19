@@ -28,3 +28,26 @@ cargo run --locked -p snapctl-core --example fixture -- /tmp/snapctl-clock.mkv
 ```
 
 The example writes a new lossless three-second clip. A clock hand turns once per second and a short click coincides with each flash. The verifier decodes both streams and checks all frames, samples and timestamps. The integration test also truncates a temporary copy and expects verification to fail.
+
+## Hardware window probe
+
+Run in a logged-in graphical session. The probe records one window without audio for 60 seconds by default. Use a new filename each time. Files stay on the host where the command runs.
+
+**Linux.** Install GStreamer development files, base/good/bad plugins (including the `va` plugin), gst-plugin-pipewire, Mesa VA-API, PipeWire and your desktop's ScreenCast portal. Check `gst-inspect-1.0 vah264enc`. The interactive path asks the portal for a single window. The automated XWayland test needs FFplay and xdotool. It checks the window PID before recording.
+
+```sh
+cargo run --locked -p snapctl-capture --example probe -- window.mkv
+scripts/linux-window-probe.sh test.mkv
+scripts/linux-window-probe.sh copied.mkv --copy --seconds 4
+```
+
+**Apple Silicon.** Use macOS 15+ with Xcode. Cargo compiles a small Swift helper into the build directory for ScreenCaptureKit and AVFoundation. Keep that directory intact when running the development binary. The interactive path presents the system picker. The fixture captures only the helper's own clock window.
+
+```sh
+cargo run --locked -p snapctl-capture --example probe -- window.mov
+cargo run --locked -p snapctl-capture --example probe -- test.mov --fixture
+cargo run --locked -p snapctl-capture --example probe -- copied.mov --fixture --copy --seconds 4
+ffprobe -v error -count_frames -show_entries stream=codec_name,duration,nb_read_frames test.mov
+```
+
+The Linux probe prefers the RX 9070 XT among VA H.264 factories. On macOS the writer requires a hardware VideoToolbox encoder. A missing hardware path is an error. The direct path counts explicit application copies only. It cannot measure transfers inside the driver or compositor. The copy test forces a deep copy before encoding. Drops count frames lost within the recorder after the source delivers them. Static desktop content may have very few source frames.
