@@ -8,6 +8,11 @@ pub mod audio;
 mod linux;
 
 #[cfg(target_os = "linux")]
+mod region_picker;
+#[cfg(target_os = "linux")]
+pub use region_picker::RegionPrompt;
+
+#[cfg(target_os = "linux")]
 pub use linux::PreviousSource;
 
 #[cfg(target_os = "linux")]
@@ -20,6 +25,7 @@ pub struct LinuxOptions<'a> {
     pub devices: audio::AudioDevices,
     pub control: Option<session_control::SessionControl>,
     pub include_cursor: bool,
+    pub region_selector: Option<async_channel::Sender<RegionPrompt>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,7 +38,7 @@ pub enum CaptureOutcome {
 pub enum Source {
     Window,
     Display,
-    CenterRegion,
+    Region,
     #[cfg(target_os = "macos")]
     Fixture,
     #[cfg(target_os = "linux")]
@@ -97,8 +103,14 @@ impl Request {
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
-        let dir = tempfile::Builder::new()
-            .prefix(".snapctl-")
+        let mut stage = tempfile::Builder::new();
+        stage.prefix(".snapctl-");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            stage.permissions(std::fs::Permissions::from_mode(0o700));
+        }
+        let dir = stage
             .tempdir_in(parent)
             .context("create capture directory")?;
         let stage = dir.path().join(format!("clip.{}", self.extension()));
@@ -117,7 +129,7 @@ impl Request {
                 Source::Fixture => "fixture",
                 Source::Window => "window",
                 Source::Display => "display",
-                Source::CenterRegion => "region",
+                Source::Region => "region",
             })
             .arg(self.seconds.unwrap_or_default().to_string())
             .arg(if self.force_copy { "copy" } else { "direct" })

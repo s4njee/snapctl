@@ -5,6 +5,8 @@ mod icons;
 #[cfg(target_os = "linux")]
 mod recents;
 #[cfg(target_os = "linux")]
+mod region_selector;
+#[cfg(target_os = "linux")]
 mod tray;
 
 use bar::CaptureBar;

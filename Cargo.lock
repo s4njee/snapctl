@@ -5174,12 +5174,15 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "ashpd",
+ "async-channel",
  "async-io",
  "blocking",
  "futures-lite",
  "gstreamer",
+ "png 0.18.1",
  "serde",
  "serde_json",
+ "snapctl-core",
  "tempfile",
 ]
 
@@ -5203,6 +5206,7 @@ dependencies = [
  "serde",
  "serde_json",
  "snapctl-capture",
+ "snapctl-core",
  "tempfile",
 ]
 

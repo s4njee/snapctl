@@ -108,7 +108,7 @@ impl Choices {
             Record => self.recording = true,
             Display => *source = Source::Display,
             Window => *source = Source::Window,
-            Region => *source = Source::CenterRegion,
+            Region => *source = Source::Region,
             Silent => self.audio = Audio::Off,
             Mic => self.audio = Audio::Microphone,
             System => self.audio = Audio::System,
@@ -357,6 +357,49 @@ impl CaptureBar {
             let portal = std::sync::Arc::clone(&self.portal);
             #[cfg(target_os = "linux")]
             let include_cursor = self.choices.include_cursor;
+            #[cfg(target_os = "linux")]
+            let region_selector = if req.source == Source::Region {
+                let (send, receive) = async_channel::bounded(1);
+                let session = control.clone();
+                cx.spawn(async move |bar, cx| {
+                    let Ok(prompt) = receive.recv().await else {
+                        return;
+                    };
+                    let window = match cx.update(|app| crate::region_selector::open(prompt, app)) {
+                        Ok(window) => window,
+                        Err(error) => {
+                            eprintln!("Open region selector. {error:#}");
+                            return;
+                        }
+                    };
+                    loop {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(100))
+                            .await;
+                        let active = bar
+                            .update(cx, |view, _| {
+                                view.control
+                                    .as_ref()
+                                    .is_some_and(|current| current.same_session(&session))
+                            })
+                            .unwrap_or(false);
+                        let exists = window
+                            .update(cx, |_, window, _| {
+                                if !active {
+                                    window.remove_window();
+                                }
+                            })
+                            .is_ok();
+                        if !active || !exists {
+                            break;
+                        }
+                    }
+                })
+                .detach();
+                Some(send)
+            } else {
+                None
+            };
             let worker = cx.background_executor().spawn(async move {
                 #[cfg(target_os = "linux")]
                 let mut previous = portal
@@ -374,6 +417,7 @@ impl CaptureBar {
                         devices,
                         control: Some(control),
                         include_cursor,
+                        region_selector,
                     },
                 )
             });
@@ -461,11 +505,7 @@ impl CaptureBar {
                 req.source == Source::Display,
             ),
             Window => ("Window", Some(icons::WINDOW), req.source == Source::Window),
-            Region => (
-                "Region",
-                Some(icons::REGION),
-                req.source == Source::CenterRegion,
-            ),
+            Region => ("Region", Some(icons::REGION), req.source == Source::Region),
             Silent => ("Off", None, req.audio == Audio::Off),
             Mic => ("Mic", None, req.audio == Audio::Microphone),
             System => ("System", None, req.audio == Audio::System),
@@ -589,9 +629,10 @@ impl Render for CaptureBar {
     fn render(&mut self, _: &mut GpuiWindow, cx: &mut Context<Self>) -> impl IntoElement {
         let request = self.choices.request();
         let hint = match request.source {
-            Source::CenterRegion => {
-                "Center crop of the chosen display. Move controls away from the capture area."
-            }
+            #[cfg(target_os = "linux")]
+            Source::Region => "Choose a window or display, then select an area in its preview.",
+            #[cfg(not(target_os = "linux"))]
+            Source::Region => "Center crop of the chosen display.",
             Source::Window => "Choose one window in the system picker.",
             _ => "Choose a display. Move controls to a different display or use Hide.",
         };
@@ -809,7 +850,7 @@ mod tests {
         let shot = settings.request();
         assert_eq!(
             (shot.source, shot.audio, shot.seconds),
-            (Source::CenterRegion, Audio::Off, None)
+            (Source::Region, Audio::Off, None)
         );
         settings.select(Record);
         let clip = settings.request();

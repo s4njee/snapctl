@@ -33,7 +33,7 @@ On this Linux host, the 9070 XT currently resolves to `/dev/dri/by-path/pci-0000
 
 ### M0 window capture results
 
-**Exit test passed on the two development machines.** The GPUI smoke test opens and reopens the bar and exercises keyboard navigation, mode and audio selection, and cancellation. The [headless replay workflow](.github/workflows/replay.yml) checks timing and truncation. The M0 prototype used a fixed one-minute duration and a fixed central crop for Region. See the M1 results below for Linux session controls. Freeform cropping remains open.
+**Exit test passed on the two development machines.** The GPUI smoke test opens and reopens the bar and exercises keyboard navigation, mode and audio selection, and cancellation. The [headless replay workflow](.github/workflows/replay.yml) checks timing and truncation. The M0 prototype used a fixed one-minute duration and a fixed central crop for Region. See the M1 results below for Linux session controls and freeform cropping.
 
 The [reproducible window probes](README.md#hardware-window-probe) produced the following H.264 files. FFprobe decoded the frame counts below. One sampled frame per second yielded 60 distinct images on each direct run. Both recorders reported zero internal drops. The four-second copy runs exercised a separate buffer per submitted frame.
 
@@ -49,6 +49,8 @@ The [Mac SSH workflow](README.md#hardware-window-probe) starts a fixture in the 
 ### M1 validation on Linux
 
 KDE Plasma Wayland approved a generated test window through the ScreenCast portal. The RX 9070 XT encoded 178 frames in 6.003 seconds using VA-API H.264 with DMA-BUF input. The same picker produced a 520×320 PNG. Cancelling produced no file, a stale restore token prompted for a fresh selection, and closing the window released the stream so the picker could be reopened. Window-specific tests used only the generated pattern.
+
+At 125% Plasma scaling, dragging, resizing and nudging a region produced the 203×131 PNG shown in the selector. A test recording of an odd crop decoded to 204×132 with one black row and column of padding and 121 hardware-encoded H.264 frames. Automated tests compared the crop pixel by pixel for landscape and rotated fixtures and exercised a negative logical origin at fractional scale.
 
 The Wayland cursor toggle was verified against a fixed-color window. A decoded crop around the cursor changed 165 luminance samples when enabled. Closing the source during a recording finalized 52 H.264 frames and 85 Opus packets in a 1.70-second file. Closing a paused source also preserved a playable 1.17-second two-track file. A two-pause regression run ended with audio and video packet timestamps within 10 ms, with largest packet gaps of 38 ms and 50 ms respectively.
 
@@ -114,7 +116,7 @@ Use the current local `xcalibur` working tree as the visual reference. The live 
 ### E04 · Linux capture and selection — M0–M1 and M3
 
 - [x] **E04.1** As a Wayland user, I can authorize a display or window via the [ScreenCast portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.ScreenCast.html) and PipeWire. Use the [Screenshot portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Screenshot.html) or one approved stream frame for stills. Cancellation, revoked access and stale restore tokens return to a useful picker.
-- [ ] **E04.2** As a user, I can drag, resize, nudge and reuse a pixel-accurate region inside an approved source. Show dimensions and magnification. Test rotated displays, negative origins, fractional scaling and odd crop sizes. Pad encoder alignment without including an extra strip of desktop.
+- [x] **E04.2** As a user, I can drag, resize, nudge and reuse a pixel-accurate region inside an approved source. Show dimensions and magnification. Test rotated displays, negative origins, fractional scaling and odd crop sizes. Pad encoder alignment without including an extra strip of desktop.
 - [x] **E04.3** As a user, I can include or hide the cursor when supported. Handle embedded and metadata cursors without drawing twice. On source loss, stop and preserve the clip. Never substitute another display silently.
 - [ ] **E04.4** As a Linux user, I can see which modes my desktop supports. Extend the Plasma tests to GNOME Wayland and an X11 session in M3. Add a native X11 fallback where portals cannot supply the required source. Explain unavailable modes in place.
 

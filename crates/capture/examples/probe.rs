@@ -4,7 +4,7 @@ use snapctl_capture::{Audio, Request, Source};
 fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
     let path = args.next().context(
-        "usage: probe OUTPUT [--seconds N | --still] [--copy] [--cursor] [--display | --fixture | --xid XID]",
+        "usage: probe OUTPUT [--seconds N | --still] [--copy] [--cursor] [--display | --region X,Y,W,H | --fixture | --xid XID]",
     )?;
     let mut req = Request {
         source: Source::Window,
@@ -19,6 +19,33 @@ fn main() -> Result<()> {
             Some("--copy") => req.force_copy = true,
             #[cfg(target_os = "linux")]
             Some("--cursor") => options.include_cursor = true,
+            #[cfg(target_os = "linux")]
+            Some("--region") => {
+                use snapctl_core::region::Region;
+                let coords = args.next().context("region coordinates")?;
+                let values: Vec<u32> = coords
+                    .to_string_lossy()
+                    .split(',')
+                    .map(str::parse)
+                    .collect::<Result<_, _>>()?;
+                let &[left, top, width, height] = values.as_slice() else {
+                    bail!("Pass --region as X,Y,W,H");
+                };
+                let rect = Region {
+                    left,
+                    top,
+                    right: left.checked_add(width).context("region width overflow")?,
+                    bottom: top.checked_add(height).context("region height overflow")?,
+                };
+                let (sender, receiver) = async_channel::bounded::<snapctl_capture::RegionPrompt>(1);
+                std::thread::spawn(move || {
+                    if let Ok(prompt) = receiver.recv_blocking() {
+                        let _ = prompt.reply.send(rect);
+                    }
+                });
+                options.region_selector = Some(sender);
+                req.source = Source::Region;
+            }
             Some("--still") => req.seconds = None,
             Some("--display") => req.source = Source::Display,
             Some("--mic") => req.audio = Audio::Microphone,

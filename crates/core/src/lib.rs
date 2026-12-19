@@ -1,5 +1,6 @@
 //! Media timing and deterministic capture inputs. No display server required.
 pub mod fixture;
+pub mod region;
 
 use std::time::Duration;
 
