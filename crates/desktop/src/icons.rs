@@ -1,4 +1,4 @@
-use gpui::{Styled, Svg, px, rgb, svg};
+use gpui::{Rgba, Styled, Svg, px, svg};
 
 pub const DISPLAY: &str =
     r#"<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M12 17v4M8 21h8"/>"#;
@@ -8,13 +8,12 @@ pub const REGION: &str = r#"<path d="M3 9V4h5M16 4h5v5M21 15v5h-5M8 20H3v-5M9 12
 pub const CAMERA: &str = r#"<path d="M3 7h4l2-3h6l2 3h4a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1Z"/><circle cx="12" cy="13" r="4"/>"#;
 pub const VIDEO: &str =
     r#"<rect x="2" y="5" width="14" height="14" rx="2"/><path d="m16 10 6-4v12l-6-4Z"/>"#;
+#[cfg(target_os = "linux")]
+pub const APPEARANCE: &str = r#"<circle cx="12" cy="12" r="9"/><path d="M12 3v18"/>"#;
 
-pub fn icon(path: &str, color: u32) -> Svg {
+pub fn icon(path: &str, color: Rgba) -> Svg {
     let data = format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="white" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round">{path}</svg>"#
     );
-    svg()
-        .data(data.as_bytes())
-        .size(px(17.))
-        .text_color(rgb(color))
+    svg().data(data.as_bytes()).size(px(17.)).text_color(color)
 }

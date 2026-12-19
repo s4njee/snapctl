@@ -22,6 +22,8 @@ The default output folder is `./captures/`. Set `SNAPCTL_OUTPUT` to change that 
 
 On Linux, the tray starts screenshots and recordings, opens Recent Captures, and offers an opt-in Launch at Login toggle. Normal capture-bar requests open the picker. Tray requests can reuse the last matching source if the portal still permits it. Hide minimizes the bar, which can be restored from the taskbar or Dock. Closing the bar minimizes it when the Linux tray is available. To exercise the window lifecycle in a graphical session, run the following command. It opens a bar, removes it, opens it again, checks that repeated requests leave one window, navigates mode and audio controls with the keyboard, cancels and exits.
 
+Open Appearance from the Linux tray or capture bar to set the accent and background tint independently. Choose an xxplorer swatch, enter a custom hex color, or use the theme or desktop accent. Snapctl applies changes to open windows and remembers them across restarts. Reset appearance restores the default red accent and Blackbird background.
+
 ```sh
 cargo run --locked -p snapctl-desktop -- --smoke-test
 ```

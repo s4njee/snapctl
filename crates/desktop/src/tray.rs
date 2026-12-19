@@ -21,6 +21,7 @@ enum Command {
     Screenshot,
     Record,
     Recents,
+    Appearance,
     Pause,
     Stop,
     LaunchAtLogin(bool),
@@ -71,6 +72,7 @@ impl Tray for CaptureTray {
             item("Pause or Resume", Command::Pause),
             item("Stop Capture", Command::Stop),
             item("Recent Captures", Command::Recents),
+            item("Appearance…", Command::Appearance),
             MenuItem::Separator,
             CheckmarkItem {
                 label: "Launch at Login".into(),
@@ -162,6 +164,7 @@ fn dispatch(app: &mut App, command: Command) {
             }
         }
         Command::Recents => crate::recents::open(app),
+        Command::Appearance => crate::appearance::open(app),
         Command::Pause | Command::Stop => {
             if let Some(window) = bar(app) {
                 let _ = window.update(app, |view, _, _| {

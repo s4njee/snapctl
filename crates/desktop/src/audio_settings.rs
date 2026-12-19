@@ -1,3 +1,4 @@
+use crate::theme::Palette;
 use anyhow::Context as _;
 use gpui::{
     App, Bounds, Context, Div, Global, SharedString, Stateful, Window, WindowBounds, WindowOptions,
@@ -209,6 +210,7 @@ impl InputWindow {
 
 impl Render for InputWindow {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = Palette::current(cx);
         let microphone = cx.global::<AudioSettings>().clone();
         let kind = self.kind;
         let selected = kind.selected(&microphone);
@@ -220,9 +222,11 @@ impl Render for InputWindow {
             .flex_1()
             .overflow_y_scroll()
             .child(
-                button("default", "Follow default", selected.is_none()).on_click(cx.listener(
-                    move |panel, _, _, cx| panel.change(cx, |settings| kind.set(settings, None)),
-                )),
+                button("default", "Follow default", selected.is_none(), palette).on_click(
+                    cx.listener(move |panel, _, _, cx| {
+                        panel.change(cx, |settings| kind.set(settings, None))
+                    }),
+                ),
             );
         if let Some(inventory) = &self.inventory {
             let (entries, available) = match kind {
@@ -248,11 +252,15 @@ impl Render for InputWindow {
                     device.description.clone()
                 };
                 devices = devices.child(
-                    button(("device", index), label, selected.as_ref() == Some(&name)).on_click(
-                        cx.listener(move |panel, _, _, cx| {
-                            panel.change(cx, |settings| kind.set(settings, Some(name.clone())))
-                        }),
-                    ),
+                    button(
+                        ("device", index),
+                        label,
+                        selected.as_ref() == Some(&name),
+                        palette,
+                    )
+                    .on_click(cx.listener(move |panel, _, _, cx| {
+                        panel.change(cx, |settings| kind.set(settings, Some(name.clone())))
+                    })),
                 );
             }
             if !available {
@@ -272,8 +280,8 @@ impl Render for InputWindow {
             .flex_col()
             .gap_3()
             .p_4()
-            .bg(rgb(0x101214))
-            .text_color(rgb(0xe8eaed))
+            .bg(palette.app)
+            .text_color(palette.text)
             .text_size(px(14.))
             .child(
                 div().flex().gap_2().children(
@@ -282,7 +290,7 @@ impl Render for InputWindow {
                         (DeviceKind::Playback, "Playback"),
                     ]
                     .map(|(tab, title)| {
-                        button(title, title, kind == tab).on_click(cx.listener(
+                        button(title, title, kind == tab, palette).on_click(cx.listener(
                             move |panel, _, _, cx| {
                                 panel.kind = tab;
                                 panel.peak = None;
@@ -300,13 +308,16 @@ impl Render for InputWindow {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(button("down", "−6 dB", false).on_click(cx.listener(
-                            |panel, _, _, cx| {
-                                panel.change(cx, |mic| mic.gain_db = (mic.gain_db - 6).max(-24));
-                            },
-                        )))
+                        .child(
+                            button("down", "−6 dB", false, palette).on_click(cx.listener(
+                                |panel, _, _, cx| {
+                                    panel
+                                        .change(cx, |mic| mic.gain_db = (mic.gain_db - 6).max(-24));
+                                },
+                            )),
+                        )
                         .child(format!("Gain {:+} dB", microphone.gain_db))
-                        .child(button("up", "+6 dB", false).on_click(cx.listener(
+                        .child(button("up", "+6 dB", false, palette).on_click(cx.listener(
                             |panel, _, _, cx| {
                                 panel.change(cx, |mic| mic.gain_db = (mic.gain_db + 6).min(18));
                             },
@@ -316,6 +327,7 @@ impl Render for InputWindow {
                                 "muted",
                                 if microphone.muted { "Muted" } else { "Mute" },
                                 microphone.muted,
+                                palette,
                             )
                             .on_click(cx.listener(
                                 |panel, _, _, cx| panel.change(cx, |mic| mic.muted = !mic.muted),
@@ -337,6 +349,7 @@ impl Render for InputWindow {
                                 "Test input"
                             },
                             false,
+                            palette,
                         )
                         .on_click(cx.listener(|panel, _, _, cx| panel.test(cx))),
                     )
@@ -345,7 +358,7 @@ impl Render for InputWindow {
                             .w(px(260.))
                             .h(px(8.))
                             .rounded(px(3.))
-                            .bg(rgb(0x26292e))
+                            .bg(palette.track)
                             .child(
                                 div()
                                     .w(px(width))
@@ -358,7 +371,11 @@ impl Render for InputWindow {
             .child(
                 div()
                     .min_h(px(20.))
-                    .text_color(rgb(if clipping { 0xe5b967 } else { 0x9aa0a7 }))
+                    .text_color(if clipping {
+                        rgb(0xe5b967)
+                    } else {
+                        palette.muted
+                    })
                     .child(self.feedback.clone().unwrap_or_else(|| match self.peak {
                         Some(_) if clipping => "Clipping. Lower the input gain.".into(),
                         Some(db) => format!("Peak {:.1} dBFS", db.max(-100.)),
@@ -372,18 +389,23 @@ fn button(
     id: impl Into<gpui::ElementId>,
     label: impl Into<SharedString>,
     selected: bool,
+    palette: Palette,
 ) -> Stateful<Div> {
     div()
         .id(id)
         .focusable()
         .tab_stop(true)
         .cursor_pointer()
-        .rounded(px(4.))
+        .rounded(px(3.))
         .px_3()
         .py_2()
-        .bg(rgb(if selected { 0x301c20 } else { 0x1a1e22 }))
-        .hover(|style| style.bg(rgb(0x26292e)))
-        .focus_visible(|style| style.border_1().border_color(rgb(0xe8eaed)))
+        .bg(if selected {
+            palette.accent.opacity(0.10)
+        } else {
+            palette.elevated
+        })
+        .hover(|style| style.bg(palette.control_hover))
+        .focus_visible(|style| style.border_1().border_color(palette.text))
         .child(label.into())
 }
 

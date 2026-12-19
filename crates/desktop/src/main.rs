@@ -1,4 +1,6 @@
 #[cfg(target_os = "linux")]
+mod appearance;
+#[cfg(target_os = "linux")]
 mod audio_settings;
 mod bar;
 mod icons;
@@ -12,6 +14,7 @@ mod screenshot;
 mod screenshot_options;
 #[cfg(target_os = "linux")]
 mod screenshot_preview;
+mod theme;
 #[cfg(target_os = "linux")]
 mod tray;
 
@@ -53,6 +56,7 @@ fn main() {
     let app = gpui_platform::application();
     app.on_reopen(show);
     app.run(move |cx| {
+        theme::install(cx);
         #[cfg(target_os = "linux")]
         {
             cx.set_global(audio_settings::AudioSettings::load());

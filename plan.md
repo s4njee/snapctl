@@ -58,6 +58,8 @@ A five-second delayed capture included a generated window menu opened during the
 
 The screenshot options remembered the UTC date-and-time filename template and a selected folder. After that folder became unwritable, the preview saved the same 810×490 image to a replacement folder and remembered it. The recovered PNG matched the clipboard pixels exactly. A concurrent save test also verified two captures with the same timestamp received distinct names and preserved an existing file.
 
+The capture bar and Recent Captures repainted while open when the Blue tint was selected. Both rendered the Blackbird app surface as `#07080A`, and the selected Purple accent stayed `#9B59D0`. The capture bar matched the Plasma portal accent, accepted a custom hex value, restored accent and tint after restart, and reset to the original colors. Automated RGB tests checked all eight swatches and eight tint choices against xxplorer.
+
 The Wayland cursor toggle was verified against a fixed-color window. A decoded crop around the cursor changed 165 luminance samples when enabled. Closing the source during a recording finalized 52 H.264 frames and 85 Opus packets in a 1.70-second file. Closing a paused source also preserved a playable 1.17-second two-track file. A two-pause regression run ended with audio and video packet timestamps within 10 ms, with largest packet gaps of 38 ms and 50 ms respectively.
 
 Plasma registered the Linux tray through StatusNotifierItem. Tray actions saved two screenshots, reused the first session's grant on the second shot, and produced a 60.000-second hardware H.264 clip with 1,801 decoded frames. The isolated login toggle passed desktop entry validation, and the standalone capture bar remained available without a tray watcher.
@@ -110,7 +112,7 @@ Use the current local `xcalibur` working tree as the visual reference. The live 
 ### E02 · GPUI controls and appearance — M0–M1
 
 - [x] **E02.1** As a user, I can switch capture mode, source and audio from the compact bar. Keyboard focus follows the visual order, Escape cancels selection and Enter confirms the displayed action.
-- [ ] **E02.2** As a user, I can change accent and tint separately and see all open windows update immediately. Persist choices across restarts, support reset, and compare each swatch and tint against the reference with automated RGB tests.
+- [x] **E02.2** As a user, I can change accent and tint separately and see all open windows update immediately. Persist choices across restarts, support reset, and compare each swatch and tint against the reference with automated RGB tests.
 - [ ] **E02.3** As a low-vision user, I can follow system appearance, choose light, dark or high contrast, enlarge controls and reduce motion. Test keyboard-only operation, accessible names and visible focus. Distinguish idle, recording, paused and error by icon and text even with a red accent.
 
 ### E03 · Tray, shortcuts and session control — M1

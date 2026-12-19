@@ -1,8 +1,9 @@
 use crate::screenshot::{self, Delivery, ImageClipboard, Settings};
+use crate::theme::Palette;
 use anyhow::Result;
 use gpui::{
     App, Bounds, Context, Div, FocusHandle, KeyDownEvent, Render, Role, Stateful, Window,
-    WindowBounds, WindowOptions, div, img, prelude::*, px, rgb, size,
+    WindowBounds, WindowOptions, div, img, prelude::*, px, size,
 };
 use std::{path::PathBuf, sync::Arc};
 
@@ -247,24 +248,25 @@ impl Preview {
         cx: &Context<Self>,
         apply: fn(&mut Self, &mut Window, &mut Context<Self>),
     ) -> Stateful<Div> {
+        let palette = Palette::current(cx);
         div()
             .id(label)
             .role(Role::Button)
             .aria_label(label)
             .px_3()
             .py_2()
-            .rounded(px(4.))
+            .rounded(px(3.))
             .border_1()
-            .border_color(rgb(0x26292e))
-            .bg(rgb(0x1a1e22))
+            .border_color(palette.border)
+            .bg(palette.elevated)
             .when(!enabled, |button| button.opacity(0.5))
             .when(enabled, |button| {
                 button
                     .focusable()
                     .tab_stop(true)
                     .cursor_pointer()
-                    .focus_visible(|style| style.border_color(rgb(0xe5484d)))
-                    .hover(|style| style.bg(rgb(0x26292e)))
+                    .focus_visible(|style| style.border_color(palette.accent))
+                    .hover(|style| style.bg(palette.control_hover))
                     .on_click(cx.listener(move |preview, _, window, cx| apply(preview, window, cx)))
                     .on_key_down(
                         cx.listener(move |preview, event: &KeyDownEvent, window, cx| {
@@ -283,6 +285,7 @@ impl Preview {
 
 impl Render for Preview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = Palette::current(cx);
         let (width, height) = self.capture.dimensions;
         div()
             .track_focus(&self.focus)
@@ -290,8 +293,8 @@ impl Render for Preview {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(0x101214))
-            .text_color(rgb(0xe8eaed))
+            .bg(palette.app)
+            .text_color(palette.text)
             .font_family("IBM Plex Sans")
             .text_size(px(14.))
             .child(
@@ -309,7 +312,7 @@ impl Render for Preview {
                     .gap_2()
                     .px_3()
                     .py_2()
-                    .bg(rgb(0x131619))
+                    .bg(palette.toolbar)
                     .child(self.action("Copy", !self.working, cx, Self::copy))
                     .child(self.action("Save As…", !self.working, cx, Self::save_as))
                     .child(self.action("Edit…", !self.working, cx, Self::edit))
@@ -325,7 +328,7 @@ impl Render for Preview {
                     .child(
                         div()
                             .ml_auto()
-                            .text_color(rgb(0x9aa0a7))
+                            .text_color(palette.muted)
                             .child(format!("{width} × {height} px")),
                     ),
             )
@@ -333,7 +336,7 @@ impl Render for Preview {
                 div()
                     .px_3()
                     .py_2()
-                    .text_color(rgb(0x9aa0a7))
+                    .text_color(palette.muted)
                     .child(self.status.clone()),
             )
     }

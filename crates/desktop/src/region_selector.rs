@@ -1,3 +1,4 @@
+use crate::theme::Palette;
 use gpui::{
     App, Bounds, Context, CursorStyle, Div, FocusHandle, Image, ImageFormat, KeyDownEvent,
     MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, Pixels, Point, Role, Stateful, Window,
@@ -200,6 +201,7 @@ impl RegionSelector {
 
 impl Render for RegionSelector {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = Palette::current(cx);
         let view = self.preview(window);
         let frame_w = self.frame.width as f32 * view.scale;
         let frame_h = self.frame.height as f32 * view.scale;
@@ -276,8 +278,8 @@ impl Render for RegionSelector {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(0x101214))
-            .text_color(rgb(0xe8eaed))
+            .bg(palette.app)
+            .text_color(palette.text)
             .font_family("IBM Plex Sans")
             .text_size(px(14.))
             .child(
@@ -288,12 +290,12 @@ impl Render for RegionSelector {
                     .items_center()
                     .justify_between()
                     .px_3()
-                    .bg(rgb(0x131619))
+                    .bg(palette.toolbar)
                     .border_b_1()
-                    .border_color(rgb(0x26292e))
+                    .border_color(palette.border)
                     .child(
                         div().flex().items_center().gap_3().child(label).child(
-                            div().text_color(rgb(0x9aa0a7)).child(format!(
+                            div().text_color(palette.muted).child(format!(
                                 "{:.0}%",
                                 view.scale * window.scale_factor() * 100.
                             )),
@@ -359,7 +361,7 @@ impl Render for RegionSelector {
                         .size_full()
                         .relative()
                         .overflow_hidden()
-                        .bg(rgb(0x08090a))
+                        .bg(palette.canvas)
                         .cursor(CursorStyle::Crosshair)
                         .on_mouse_down(MouseButton::Left, cx.listener(Self::on_down))
                         .on_mouse_move(cx.listener(Self::on_move))
@@ -387,7 +389,7 @@ impl Render for RegionSelector {
                     .px_3()
                     .flex()
                     .items_center()
-                    .text_color(rgb(0x9aa0a7))
+                    .text_color(palette.muted)
                     .child("Arrow keys move  ·  Shift + arrows resize  ·  Alt changes by 10 px"),
             )
     }
@@ -401,6 +403,7 @@ fn button(
     activate: impl Fn(&mut RegionSelector, &mut Window, &mut Context<RegionSelector>) + Clone + 'static,
 ) -> Stateful<Div> {
     let click = activate.clone();
+    let palette = Palette::current(cx);
     div()
         .id(id)
         .role(Role::Button)
@@ -410,12 +413,20 @@ fn button(
         .cursor_pointer()
         .px_3()
         .py_2()
-        .rounded(px(4.))
+        .rounded(px(3.))
         .border_1()
         .border_color(rgba(0x00000000))
-        .bg(rgb(if primary { 0xe5484d } else { 0x1a1e22 }))
-        .text_color(rgb(if primary { 0x0b0c0d } else { 0xe8eaed }))
-        .focus_visible(|style| style.border_color(rgb(0xffffff)))
+        .bg(if primary {
+            palette.accent
+        } else {
+            palette.elevated
+        })
+        .text_color(if primary {
+            palette.on_accent
+        } else {
+            palette.text
+        })
+        .focus_visible(|style| style.border_color(palette.text))
         .on_click(cx.listener(move |this, _, window, cx| click(this, window, cx)))
         .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
             if matches!(event.keystroke.key.as_str(), "enter" | "space") && !event.is_held {

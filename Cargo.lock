@@ -5262,6 +5262,7 @@ dependencies = [
  "ashpd",
  "async-channel",
  "chrono",
+ "futures-lite",
  "gpui-pre",
  "gpui-pre-platform",
  "image",

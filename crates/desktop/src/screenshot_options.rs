@@ -1,7 +1,8 @@
 use crate::screenshot::{self, NameTemplate, Settings};
+use crate::theme::Palette;
 use gpui::{
     App, Bounds, Context, Div, FocusHandle, KeyDownEvent, Render, Role, Stateful, Window,
-    WindowBounds, WindowOptions, div, prelude::*, px, rgb, size,
+    WindowBounds, WindowOptions, div, prelude::*, px, size,
 };
 use std::time::SystemTime;
 
@@ -110,6 +111,7 @@ fn button(
     apply: impl Fn(&mut Options, &mut Context<Options>) + Clone + 'static,
 ) -> Stateful<Div> {
     let click = apply.clone();
+    let palette = Palette::current(cx);
     div()
         .id(label)
         .role(Role::Button)
@@ -120,17 +122,25 @@ fn button(
         .justify_between()
         .px_3()
         .py_2()
-        .rounded(px(4.))
+        .rounded(px(3.))
         .border_1()
-        .border_color(rgb(if selected { 0xe5484d } else { 0x26292e }))
-        .bg(rgb(if selected { 0x301c20 } else { 0x1a1e22 }))
+        .border_color(if selected {
+            palette.accent
+        } else {
+            palette.border
+        })
+        .bg(if selected {
+            palette.accent.opacity(0.10)
+        } else {
+            palette.elevated
+        })
         .when(!enabled, |button| button.opacity(0.5))
         .when(enabled, |button| {
             button
                 .focusable()
                 .tab_stop(true)
                 .cursor_pointer()
-                .focus_visible(|style| style.border_color(rgb(0xffffff)))
+                .focus_visible(|style| style.border_color(palette.text))
                 .on_click(cx.listener(move |panel, _, _, cx| click(panel, cx)))
                 .on_key_down(cx.listener(move |panel, event: &KeyDownEvent, _, cx| {
                     if matches!(event.keystroke.key.as_str(), "enter" | "space") && !event.is_held {
@@ -144,6 +154,7 @@ fn button(
 
 impl Render for Options {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = Palette::current(cx);
         let settings = cx.global::<Settings>();
         let now = SystemTime::now();
         div()
@@ -156,14 +167,14 @@ impl Render for Options {
             .overflow_y_scroll()
             .gap_2()
             .p_4()
-            .bg(rgb(0x101214))
-            .text_color(rgb(0xe8eaed))
+            .bg(palette.app)
+            .text_color(palette.text)
             .font_family("IBM Plex Sans")
             .text_size(px(14.))
             .child("Screenshot folder")
             .child(
                 div()
-                    .text_color(rgb(0x9aa0a7))
+                    .text_color(palette.muted)
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .child(settings.output_folder().display().to_string()),
@@ -205,7 +216,7 @@ impl Render for Options {
                         },
                     )
                     .child(
-                        div().text_color(rgb(0x9aa0a7)).child(template.filename(
+                        div().text_color(palette.muted).child(template.filename(
                             now,
                             1,
                             settings.format,

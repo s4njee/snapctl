@@ -1,9 +1,10 @@
 use crate::icons;
 #[cfg(target_os = "linux")]
 use crate::screenshot::{self, Destination, ImageClipboard, Settings as ScreenshotSettings};
+use crate::theme::Palette;
 use gpui::{
-    Context, Div, FocusHandle, FontWeight, KeyDownEvent, Stateful, Window as GpuiWindow, div,
-    prelude::*, px, rgb,
+    Context, Div, FocusHandle, FontWeight, KeyDownEvent, Role, Stateful, Window as GpuiWindow, div,
+    prelude::*, px,
 };
 #[cfg(target_os = "linux")]
 use snapctl_capture::LinuxOptions;
@@ -12,10 +13,6 @@ use snapctl_capture::session_control::{CaptureCancelled, Phase, SessionControl};
 use snapctl_capture::{Audio, CaptureOutcome, Request, Source};
 use std::{path::PathBuf, time::SystemTime};
 
-const ACCENT: u32 = 0xe5484d;
-const TEXT: u32 = 0xe8eaed;
-const MUTED: u32 = 0x9aa0a7;
-const BORDER: u32 = 0x26292e;
 #[cfg(target_os = "linux")]
 const DELAYS: [u64; 4] = [0, 3, 5, 10];
 
@@ -34,6 +31,8 @@ enum Control {
     Delay,
     #[cfg(target_os = "linux")]
     Cursor,
+    #[cfg(target_os = "linux")]
+    Appearance,
     Display,
     Window,
     Region,
@@ -69,6 +68,8 @@ const CONTROLS: &[Control] = &[
     Delay,
     #[cfg(target_os = "linux")]
     Cursor,
+    #[cfg(target_os = "linux")]
+    Appearance,
     Display,
     Window,
     Region,
@@ -145,7 +146,8 @@ impl Choices {
             #[cfg(target_os = "linux")]
             Cursor => self.include_cursor = !self.include_cursor,
             #[cfg(target_os = "linux")]
-            Input | Delay | Pause | CopyShot | SaveShot | BothShot | ShotFormat | ShotOptions => (),
+            Input | Delay | Pause | Appearance | CopyShot | SaveShot | BothShot | ShotFormat
+            | ShotOptions => (),
             Hide | Start => (),
         }
     }
@@ -334,6 +336,11 @@ impl CaptureBar {
         #[cfg(target_os = "linux")]
         if button == Input {
             cx.defer(crate::audio_settings::open);
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        if button == Appearance {
+            cx.defer(crate::appearance::open);
             return;
         }
         #[cfg(target_os = "linux")]
@@ -589,6 +596,7 @@ impl CaptureBar {
     }
 
     fn button(&self, control: Control, cx: &mut Context<Self>) -> Stateful<Div> {
+        let palette = Palette::current(cx);
         let req = self.choices.request();
         #[cfg(target_os = "linux")]
         let screenshot = cx.global::<ScreenshotSettings>();
@@ -637,6 +645,8 @@ impl CaptureBar {
                 self.choices.include_cursor,
             ),
             #[cfg(target_os = "linux")]
+            Appearance => ("Appearance", Some(icons::APPEARANCE), false),
+            #[cfg(target_os = "linux")]
             Pause => (
                 if self
                     .control
@@ -681,21 +691,27 @@ impl CaptureBar {
                 _ => disabled,
             });
         let primary = control == Start && !disabled;
+        #[cfg(target_os = "linux")]
+        let show_label = control != Appearance;
+        #[cfg(not(target_os = "linux"))]
+        let show_label = true;
         let color = if primary {
-            0x0b0c0d
+            palette.on_accent
         } else if selected {
-            TEXT
+            palette.text
         } else {
-            MUTED
+            palette.muted
         };
         let fill = match (primary, selected, control) {
-            (true, _, _) => ACCENT,
-            (_, true, _) => 0x301c20,
-            (_, _, Hide) => 0x131619,
-            _ => 0x1a1e22,
+            (true, _, _) => palette.accent,
+            (_, true, _) => palette.accent.opacity(0.10),
+            (_, _, Hide) => palette.toolbar,
+            _ => palette.elevated,
         };
         div()
             .id(("choice", control as usize))
+            .role(Role::Button)
+            .aria_label(label)
             .track_focus(&self.focus[control as usize])
             .flex()
             .items_center()
@@ -703,7 +719,7 @@ impl CaptureBar {
             .gap_2()
             .h(px(34.))
             .px(px(12.))
-            .rounded(px(4.))
+            .rounded(px(3.))
             .border_1()
             .when(matches!(control, Display | Window | Region), |s| {
                 s.flex_1().h(px(48.))
@@ -711,32 +727,36 @@ impl CaptureBar {
             .when(control == Start, |s| {
                 s.w(px(132.)).font_weight(FontWeight::SEMIBOLD)
             })
-            .bg(rgb(fill))
-            .border_color(rgb(if selected { ACCENT } else { fill }))
-            .text_color(rgb(color))
+            .bg(fill)
+            .border_color(if selected { palette.accent } else { fill })
+            .text_color(color)
             .when(disabled, |s| s.opacity(0.55))
             .when(!disabled, |s| {
                 s.cursor_pointer().hover(move |s| {
-                    s.bg(rgb(if primary {
-                        0xf46468
+                    s.bg(if primary {
+                        palette.accent.opacity(0.90)
                     } else if selected {
-                        0x412329
+                        palette.accent.opacity(0.16)
                     } else {
-                        0x26292e
-                    }))
+                        palette.control_hover
+                    })
                 })
             })
-            .focus_visible(|s| s.border_color(rgb(TEXT)))
+            .focus_visible(|s| s.border_color(palette.text))
             .on_click(cx.listener(move |bar, _, window, cx| bar.activate(control, window, cx)))
             .when_some(glyph, |s, glyph| {
-                s.child(icons::icon(glyph, if selected { ACCENT } else { color }))
+                s.child(icons::icon(
+                    glyph,
+                    if selected { palette.accent } else { color },
+                ))
             })
-            .child(label)
+            .when(show_label, |s| s.child(label))
     }
 }
 
 impl Render for CaptureBar {
     fn render(&mut self, _: &mut GpuiWindow, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = Palette::current(cx);
         let request = self.choices.request();
         let hint = match request.source {
             #[cfg(target_os = "linux")]
@@ -779,8 +799,8 @@ impl Render for CaptureBar {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(0x101214))
-            .text_color(rgb(TEXT))
+            .bg(palette.app)
+            .text_color(palette.text)
             .font_family("IBM Plex Sans")
             .text_size(px(14.))
             .child(
@@ -788,9 +808,9 @@ impl Render for CaptureBar {
                     .justify_between()
                     .px_4()
                     .h(px(56.))
-                    .bg(rgb(0x131619))
+                    .bg(palette.toolbar)
                     .border_b_1()
-                    .border_color(rgb(BORDER))
+                    .border_color(palette.border)
                     .child(
                         row()
                             .child(self.button(Screenshot, cx))
@@ -803,6 +823,7 @@ impl Render for CaptureBar {
                             {
                                 row.child(self.button(Delay, cx))
                                     .child(self.button(Cursor, cx))
+                                    .child(self.button(Appearance, cx))
                             }
                             #[cfg(not(target_os = "linux"))]
                             {
@@ -826,7 +847,7 @@ impl Render for CaptureBar {
                             .justify_between()
                             .child(
                                 row()
-                                    .text_color(rgb(MUTED))
+                                    .text_color(palette.muted)
                                     .when(self.choices.recording && !self.busy, |s| {
                                         s.child("Audio").children(
                                             [
@@ -878,7 +899,7 @@ impl Render for CaptureBar {
                     .child(
                         div()
                             .h(px(36.))
-                            .text_color(rgb(MUTED))
+                            .text_color(palette.muted)
                             .text_size(px(13.))
                             .line_height(px(18.))
                             .overflow_hidden()
@@ -934,6 +955,8 @@ pub fn smoke_controls(recording: bool, window: &mut GpuiWindow, cx: &mut gpui::A
             Delay,
             #[cfg(target_os = "linux")]
             Cursor,
+            #[cfg(target_os = "linux")]
+            Appearance,
             Display,
             Window,
             Region,

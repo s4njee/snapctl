@@ -1,6 +1,6 @@
+use crate::theme::Palette;
 use gpui::{
-    App, Bounds, Context, Render, Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb,
-    size,
+    App, Bounds, Context, Render, Window, WindowBounds, WindowOptions, div, prelude::*, px, size,
 };
 use std::{path::PathBuf, time::SystemTime};
 
@@ -91,7 +91,8 @@ fn scan(folders: [PathBuf; 2]) -> std::io::Result<Vec<PathBuf>> {
 }
 
 impl Render for Recents {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = Palette::current(cx);
         let mut content = div()
             .id("recents")
             .size_full()
@@ -100,8 +101,8 @@ impl Render for Recents {
             .flex_col()
             .gap_2()
             .p_4()
-            .bg(rgb(0x101214))
-            .text_color(rgb(0xe8eaed));
+            .bg(palette.app)
+            .text_color(palette.text);
         match &self.files {
             None => content = content.child("Loading…"),
             Some(Ok(files)) if files.is_empty() => content = content.child("No captures yet."),
@@ -121,8 +122,8 @@ impl Render for Recents {
                             .id(("capture", index))
                             .p_2()
                             .rounded(px(4.))
-                            .bg(rgb(0x1a1e22))
-                            .hover(|style| style.bg(rgb(0x26292e)))
+                            .bg(palette.elevated)
+                            .hover(|style| style.bg(palette.control_hover))
                             .cursor_pointer()
                             .on_click(move |_, _, cx| cx.reveal_path(&path))
                             .child(label),
