@@ -4986,6 +4986,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "snapctl-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "tempfile",
+]
+
+[[package]]
 name = "snapctl-desktop"
 version = "0.1.0"
 dependencies = [

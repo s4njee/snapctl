@@ -17,3 +17,14 @@ cargo run --locked -p snapctl-desktop -- --smoke-test
 ```
 
 Run `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo test --workspace --locked` before publishing changes.
+
+## Headless replay
+
+Install FFmpeg and FFprobe (5.1 or newer) on PATH. No GPU, desktop or audio devices are used by this test.
+
+```sh
+cargo test --locked -p snapctl-core
+cargo run --locked -p snapctl-core --example fixture -- /tmp/snapctl-clock.mkv
+```
+
+The example writes a new lossless three-second clip. A clock hand turns once per second and a short click coincides with each flash. The verifier decodes both streams and checks all frames, samples and timestamps. The integration test also truncates a temporary copy and expects verification to fail.

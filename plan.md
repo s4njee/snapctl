@@ -72,7 +72,7 @@ Use the current local `xcalibur` working tree as the visual reference. The live 
 
 - [x] **E01.1** As a developer, I can build a minimal GPUI capture bar on Linux and Apple Silicon. A clean checkout builds independently and opens, hides and reopens without creating a second process.
 - [ ] **E01.2** As a developer, I can run a repeatable 60-second window capture on each machine. Save a playable clip and report negotiated pixel format, frame timestamps, copies, selected adapter, encoder and drops. Exercise the copy fallback explicitly.
-- [ ] **E01.3** As a tester, I can replay synthetic frames, a moving clock and synchronized audio clicks without desktop permissions. The same fixture tests frame order, pause gaps, drift and truncated output in CI.
+- [x] **E01.3** As a tester, I can replay synthetic frames, a moving clock and synchronized audio clicks without desktop permissions. The same fixture tests frame order, pause gaps, drift and truncated output in CI.
 
 ### E02 · GPUI controls and appearance — M0–M1
 
