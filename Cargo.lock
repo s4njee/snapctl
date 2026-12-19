@@ -5261,6 +5261,7 @@ dependencies = [
  "arboard",
  "ashpd",
  "async-channel",
+ "chrono",
  "gpui-pre",
  "gpui-pre-platform",
  "image",

@@ -8,7 +8,7 @@ use image::{
 use serde::{Deserialize, Serialize};
 use snapctl_capture::{LinuxOptions, Request};
 use std::{
-    io::Write,
+    io::{ErrorKind, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::SystemTime,
@@ -20,6 +20,36 @@ pub enum Destination {
     #[default]
     Save,
     Both,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NameTemplate {
+    #[default]
+    Timestamp,
+    DateTime,
+    Sequence,
+}
+
+impl NameTemplate {
+    pub fn filename(self, captured: SystemTime, number: u32, format: Format) -> String {
+        let extension = format.extension();
+        let stem = match self {
+            Self::Timestamp => captured
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis()
+                .to_string(),
+            Self::DateTime => chrono::DateTime::<chrono::Utc>::from(captured)
+                .format("%Y-%m-%d_%H-%M-%S")
+                .to_string(),
+            Self::Sequence => return format!("Snapctl-{number:04}.{extension}"),
+        };
+        if number == 1 {
+            format!("Snapctl-{stem}.{extension}")
+        } else {
+            format!("Snapctl-{stem}-{number}.{extension}")
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default, Serialize, Deserialize)]
@@ -124,6 +154,17 @@ pub struct Settings {
     pub destination: Destination,
     pub format: Format,
     pub folder: Option<PathBuf>,
+    pub name_template: NameTemplate,
+}
+
+pub fn choose_folder(cx: &gpui::App) -> impl Future<Output = Result<Option<PathBuf>>> + use<> {
+    let pick = cx.prompt_for_paths(gpui::PathPromptOptions {
+        files: false,
+        directories: true,
+        multiple: false,
+        prompt: Some("Choose screenshot folder".into()),
+    });
+    async move { Ok(pick.await??.and_then(|paths| paths.into_iter().next())) }
 }
 
 impl Global for Settings {}
@@ -209,6 +250,7 @@ pub struct Delivery {
     pub thumbnail: Arc<gpui::RenderImage>,
     pub dimensions: (u32, u32),
     pub settings: Settings,
+    pub captured_at: SystemTime,
     copied: Option<Result<()>>,
     saved: Option<Result<PathBuf>>,
 }
@@ -216,6 +258,10 @@ pub struct Delivery {
 impl Delivery {
     pub fn saved_path(&self) -> Option<PathBuf> {
         self.saved.as_ref()?.as_ref().ok().cloned()
+    }
+
+    pub fn failed_to_save(&self) -> bool {
+        self.saved.as_ref().is_some_and(Result::is_err)
     }
 
     pub fn message(&self) -> String {
@@ -244,6 +290,7 @@ pub fn capture(
     let scratch = tempfile::tempdir()?;
     let path = scratch.path().join("screenshot.png");
     request.capture_linux(&path, options)?;
+    let captured_at = SystemTime::now();
     let png = std::fs::read(path).context("Read captured PNG")?;
     let pixels = image::load_from_memory_with_format(&png, ImageFormat::Png)?.into_rgba8();
     let dimensions = pixels.dimensions();
@@ -262,11 +309,13 @@ pub fn capture(
     let thumbnail = Arc::new(gpui::RenderImage::new([image::Frame::new(preview)]));
     Ok(Delivery {
         copied,
-        saved: (settings.destination != Destination::Copy).then(|| save(&png, settings)),
+        saved: (settings.destination != Destination::Copy)
+            .then(|| save(&png, settings, captured_at)),
         png: png.into(),
         thumbnail,
         dimensions,
         settings: settings.clone(),
+        captured_at,
     })
 }
 
@@ -290,18 +339,27 @@ fn encode_to(png: &[u8], path: &Path, format: Format) -> Result<tempfile::NamedT
     Ok(file)
 }
 
-fn save(png: &[u8], settings: &Settings) -> Result<PathBuf> {
+pub fn save(png: &[u8], settings: &Settings, captured_at: SystemTime) -> Result<PathBuf> {
     let folder = settings.output_folder();
     std::fs::create_dir_all(&folder).with_context(|| format!("Open {}", folder.display()))?;
-    let timestamp = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)?
-        .as_millis();
-    let path = folder.join(format!(
-        "Snapctl-{timestamp}.{}",
-        settings.format.extension()
-    ));
-    encode_to(png, &path, settings.format)?.persist_noclobber(&path)?;
-    Ok(path)
+    let mut file = tempfile::NamedTempFile::new_in(&folder)
+        .with_context(|| format!("Write to {}", folder.display()))?;
+    settings.format.write(png, &mut file)?;
+    file.flush()?;
+    for number in 1..=u32::MAX {
+        let name = settings
+            .name_template
+            .filename(captured_at, number, settings.format);
+        let path = folder.join(name);
+        match file.persist_noclobber(&path) {
+            Ok(_) => return Ok(path),
+            Err(failed) if failed.error.kind() == ErrorKind::AlreadyExists => file = failed.file,
+            Err(failed) => {
+                return Err(failed.error).with_context(|| format!("Save to {}", path.display()));
+            }
+        }
+    }
+    anyhow::bail!("No available screenshot filename in {}", folder.display())
 }
 
 #[cfg(test)]
@@ -325,6 +383,55 @@ mod tests {
             ExtendedColorType::Rgba8,
         )?;
         Ok((pixels, png))
+    }
+
+    #[test]
+    fn same_second_saves_get_distinct_names_without_replacing_files() -> Result<()> {
+        let (_, png) = fixture()?;
+        let root = tempfile::tempdir()?;
+        let settings = Settings {
+            folder: Some(root.path().to_owned()),
+            name_template: NameTemplate::DateTime,
+            ..Settings::default()
+        };
+        let date = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let first = root.path().join("Snapctl-2023-11-14_22-13-20.png");
+        std::fs::write(&first, b"existing file")?;
+        let concurrent = std::thread::scope(|scope| -> Result<_> {
+            let earlier = scope.spawn(|| save(&png, &settings, date));
+            let later = save(&png, &settings, date)?;
+            Ok([earlier.join().unwrap()?, later])
+        })?;
+        assert_eq!(std::fs::read(first)?, b"existing file");
+        assert_ne!(concurrent[0], concurrent[1]);
+        for path in concurrent {
+            assert_eq!(std::fs::read(path)?, png);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn screenshot_can_be_saved_elsewhere_after_its_folder_becomes_unwritable() -> Result<()> {
+        let (_, png) = fixture()?;
+        let root = tempfile::tempdir()?;
+        let blocked = root.path().join("blocked");
+        std::fs::write(&blocked, b"a file at the configured folder path")?;
+        let mut settings = Settings {
+            folder: Some(blocked.clone()),
+            name_template: NameTemplate::Sequence,
+            ..Settings::default()
+        };
+        let date = SystemTime::now();
+        assert!(save(&png, &settings, date).is_err());
+        settings.folder = Some(root.path().join("alternate"));
+        let recovered = save(&png, &settings, date)?;
+        assert_eq!(recovered.file_name().unwrap(), "Snapctl-0001.png");
+        assert_eq!(std::fs::read(recovered)?, png);
+        assert_eq!(
+            std::fs::read(blocked)?,
+            b"a file at the configured folder path"
+        );
+        Ok(())
     }
 
     #[test]

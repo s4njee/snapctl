@@ -56,6 +56,8 @@ A separate Wayland client pasted the 203×131 PNG from a tray-started region scr
 
 A five-second delayed capture included a generated window menu opened during the countdown. The preview supported Escape dismissal and Copy, Save As, Edit and Reveal. The Save As PNG matched the clipboard image pixel for pixel. Edit opened a temporary copy in Gwenview and Reveal selected the saved PNG in Dolphin. Plasma confirmed the capture bar was minimized during display selection.
 
+The screenshot options remembered the UTC date-and-time filename template and a selected folder. After that folder became unwritable, the preview saved the same 810×490 image to a replacement folder and remembered it. The recovered PNG matched the clipboard pixels exactly. A concurrent save test also verified two captures with the same timestamp received distinct names and preserved an existing file.
+
 The Wayland cursor toggle was verified against a fixed-color window. A decoded crop around the cursor changed 165 luminance samples when enabled. Closing the source during a recording finalized 52 H.264 frames and 85 Opus packets in a 1.70-second file. Closing a paused source also preserved a playable 1.17-second two-track file. A two-pause regression run ended with audio and video packet timestamps within 10 ms, with largest packet gaps of 38 ms and 50 ms respectively.
 
 Plasma registered the Linux tray through StatusNotifierItem. Tray actions saved two screenshots, reused the first session's grant on the second shot, and produced a 60.000-second hardware H.264 clip with 1,801 decoded frames. The isolated login toggle passed desktop entry validation, and the standalone capture bar remained available without a tray watcher.
@@ -128,7 +130,7 @@ Use the current local `xcalibur` working tree as the visual reference. The live 
 
 - [x] **E05.1** As a user, I can copy, save or do both in a single capture. Default to lossless PNG, remember the destination and offer JPEG, WebP and AVIF. Validate dimensions, transparency where supported, clipboard paste and color using known fixtures.
 - [x] **E05.2** As a user, I can take a delayed shot of an open menu without including the capture bar. Show a dismissible preview with Copy, Save As, Edit and Reveal. A clipboard-only capture leaves no permanent Snapctl history or thumbnail.
-- [ ] **E05.3** As a user, I can choose a folder and filename template. Two shots in the same second get distinct names. If a destination becomes unwritable, retain the image while I choose another folder.
+- [x] **E05.3** As a user, I can choose a folder and filename template. Two shots in the same second get distinct names. If a destination becomes unwritable, retain the image while I choose another folder.
 
 ### E06 · Hardware recording and quality — M1
 

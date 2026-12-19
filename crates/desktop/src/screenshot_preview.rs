@@ -1,4 +1,4 @@
-use crate::screenshot::{self, Delivery, ImageClipboard};
+use crate::screenshot::{self, Delivery, ImageClipboard, Settings};
 use anyhow::Result;
 use gpui::{
     App, Bounds, Context, Div, FocusHandle, KeyDownEvent, Render, Role, Stateful, Window,
@@ -12,6 +12,7 @@ struct Preview {
     saved: Option<PathBuf>,
     edit_folder: Option<Arc<tempfile::TempDir>>,
     working: bool,
+    needs_folder: bool,
     status: String,
 }
 
@@ -38,6 +39,7 @@ pub fn open(capture: Delivery, cx: &mut App) -> Result<()> {
                 Preview {
                     status: capture.message(),
                     saved: capture.saved_path(),
+                    needs_folder: capture.failed_to_save(),
                     capture,
                     focus,
                     edit_folder: None,
@@ -96,7 +98,9 @@ impl Preview {
             .map(PathBuf::from)
             .unwrap_or_else(|| settings.output_folder());
         let format = settings.format;
-        let suggestion = format!("Snapctl.{}", format.extension());
+        let suggestion = settings
+            .name_template
+            .filename(self.capture.captured_at, 1, format);
         let destination = cx.prompt_for_new_path(&folder, Some(&suggestion));
         let png = self.capture.png.clone();
         self.working = true;
@@ -112,20 +116,68 @@ impl Preview {
                 Ok(Err(error)) => Err(error),
                 Err(error) => Err(error.into()),
             };
-            let _ = view.update(cx, |preview, cx| {
-                preview.working = false;
-                match result {
-                    Ok(Some(path)) => {
-                        preview.status = format!("Saved to {}", path.display());
-                        preview.saved = Some(path);
-                    }
-                    Ok(None) => {}
-                    Err(error) => preview.status = format!("Could not save screenshot. {error}"),
+            let _ = view.update(cx, |preview, cx| preview.finish_save(result, cx));
+        })
+        .detach();
+    }
+
+    fn retry_in_folder(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        if self.working {
+            return;
+        }
+        let pick = screenshot::choose_folder(cx);
+        let mut settings = self.capture.settings.clone();
+        let png = self.capture.png.clone();
+        let captured_at = self.capture.captured_at;
+        self.working = true;
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let mut saved_folder = None;
+            let result = match pick.await {
+                Ok(Some(folder)) => {
+                    settings.folder = Some(folder.clone());
+                    cx.background_executor()
+                        .spawn(async move { screenshot::save(&png, &settings, captured_at) })
+                        .await
+                        .map(|path| {
+                            saved_folder = Some(folder);
+                            Some(path)
+                        })
                 }
-                cx.notify();
+                Ok(None) => Ok(None),
+                Err(error) => Err(error),
+            };
+            let _ = view.update(cx, |preview, cx| {
+                preview.finish_save(result, cx);
+                if let Some(folder) = saved_folder {
+                    let settings = cx.global_mut::<Settings>();
+                    settings.folder = Some(folder);
+                    if let Err(error) = settings.save() {
+                        preview
+                            .status
+                            .push_str(&format!(". Could not remember folder. {error}"));
+                    }
+                }
             });
         })
         .detach();
+    }
+
+    fn finish_save(&mut self, result: Result<Option<PathBuf>>, cx: &mut Context<Self>) {
+        self.working = false;
+        match result {
+            Ok(Some(path)) => {
+                self.status = format!("Saved to {}", path.display());
+                self.saved = Some(path);
+                self.needs_folder = false;
+            }
+            Ok(None) => {}
+            Err(error) => {
+                self.status = format!("Could not save screenshot. {error:#}");
+                self.needs_folder = true;
+            }
+        }
+        cx.notify();
     }
 
     fn edit(&mut self, _: &mut Window, cx: &mut Context<Self>) {
@@ -252,6 +304,7 @@ impl Render for Preview {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap_2()
                     .px_3()
@@ -261,6 +314,14 @@ impl Render for Preview {
                     .child(self.action("Save As…", !self.working, cx, Self::save_as))
                     .child(self.action("Edit…", !self.working, cx, Self::edit))
                     .child(self.action("Reveal", self.saved.is_some(), cx, Self::reveal))
+                    .when(self.needs_folder, |row| {
+                        row.child(self.action(
+                            "Choose folder…",
+                            !self.working,
+                            cx,
+                            Self::retry_in_folder,
+                        ))
+                    })
                     .child(
                         div()
                             .ml_auto()

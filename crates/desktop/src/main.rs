@@ -9,6 +9,8 @@ mod region_selector;
 #[cfg(target_os = "linux")]
 mod screenshot;
 #[cfg(target_os = "linux")]
+mod screenshot_options;
+#[cfg(target_os = "linux")]
 mod screenshot_preview;
 #[cfg(target_os = "linux")]
 mod tray;

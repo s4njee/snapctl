@@ -53,7 +53,7 @@ enum Control {
     #[cfg(target_os = "linux")]
     ShotFormat,
     #[cfg(target_os = "linux")]
-    ShotFolder,
+    ShotOptions,
     #[cfg(target_os = "linux")]
     Pause,
     Start,
@@ -88,7 +88,7 @@ const CONTROLS: &[Control] = &[
     #[cfg(target_os = "linux")]
     ShotFormat,
     #[cfg(target_os = "linux")]
-    ShotFolder,
+    ShotOptions,
     #[cfg(target_os = "linux")]
     Pause,
     Start,
@@ -145,7 +145,7 @@ impl Choices {
             #[cfg(target_os = "linux")]
             Cursor => self.include_cursor = !self.include_cursor,
             #[cfg(target_os = "linux")]
-            Input | Delay | Pause | CopyShot | SaveShot | BothShot | ShotFormat | ShotFolder => (),
+            Input | Delay | Pause | CopyShot | SaveShot | BothShot | ShotFormat | ShotOptions => (),
             Hide | Start => (),
         }
     }
@@ -258,34 +258,6 @@ impl CaptureBar {
     }
 
     #[cfg(target_os = "linux")]
-    fn choose_screenshot_folder(&self, cx: &mut Context<Self>) {
-        let pick = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some("Choose screenshot folder".into()),
-        });
-        cx.spawn(async move |bar, cx| {
-            let result = pick.await.unwrap_or_else(|error| Err(error.into()));
-            let _ = bar.update(cx, |bar, cx| match result {
-                Ok(Some(paths)) => {
-                    if let Some(folder) = paths.into_iter().next() {
-                        bar.change_screenshot_settings(cx, |settings| {
-                            settings.folder = Some(folder)
-                        });
-                    }
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    bar.message = Some(format!("Could not choose screenshot folder. {error}"));
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-
-    #[cfg(target_os = "linux")]
     pub fn request_quit(&mut self, window: &mut GpuiWindow, cx: &mut Context<Self>) {
         if !self.busy {
             cx.quit();
@@ -377,8 +349,8 @@ impl CaptureBar {
                 window.focus(&self.focus[button as usize], cx);
                 return;
             }
-            ShotFolder => {
-                self.choose_screenshot_folder(cx);
+            ShotOptions => {
+                cx.defer(crate::screenshot_options::open);
                 return;
             }
             _ => {}
@@ -405,7 +377,10 @@ impl CaptureBar {
             );
             #[cfg(target_os = "linux")]
             let control = {
-                cx.defer(crate::screenshot_preview::close);
+                cx.defer(|cx| {
+                    crate::screenshot_options::close(cx);
+                    crate::screenshot_preview::close(cx);
+                });
                 let control =
                     SessionControl::new(std::time::Duration::from_secs(DELAYS[self.delay_index]));
                 self.control = Some(control.clone());
@@ -643,7 +618,7 @@ impl CaptureBar {
             #[cfg(target_os = "linux")]
             ShotFormat => (screenshot.format.label(), None, false),
             #[cfg(target_os = "linux")]
-            ShotFolder => ("Folder…", None, false),
+            ShotOptions => ("Options…", None, false),
             Hide => ("Hide", None, false),
             #[cfg(target_os = "linux")]
             Delay => (
@@ -871,8 +846,11 @@ impl Render for CaptureBar {
                                         {
                                             s.children(
                                                 [
-                                                    CopyShot, SaveShot, BothShot, ShotFormat,
-                                                    ShotFolder,
+                                                    CopyShot,
+                                                    SaveShot,
+                                                    BothShot,
+                                                    ShotFormat,
+                                                    ShotOptions,
                                                 ]
                                                 .map(|btn| self.button(btn, cx)),
                                             )
