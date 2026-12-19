@@ -1,5 +1,5 @@
 use crate::screenshot::{self, NameTemplate, Settings};
-use crate::theme::Palette;
+use crate::theme::{self, Palette};
 use gpui::{
     App, Bounds, Context, Div, FocusHandle, KeyDownEvent, Render, Role, Stateful, Window,
     WindowBounds, WindowOptions, div, prelude::*, px, size,
@@ -21,7 +21,7 @@ pub fn open(cx: &mut App) {
         let _ = window.update(cx, |_, window, _| window.activate_window());
         return;
     }
-    let bounds = Bounds::centered(None, size(px(480.), px(330.)), cx);
+    let bounds = Bounds::centered(None, theme::window_size(cx, 480., 330.), cx);
     if let Err(error) = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -130,7 +130,7 @@ fn button(
             palette.border
         })
         .bg(if selected {
-            palette.accent.opacity(0.10)
+            palette.selected()
         } else {
             palette.elevated
         })
@@ -140,7 +140,7 @@ fn button(
                 .focusable()
                 .tab_stop(true)
                 .cursor_pointer()
-                .focus_visible(|style| style.border_color(palette.text))
+                .focus(|style| style.border_color(palette.focus))
                 .on_click(cx.listener(move |panel, _, _, cx| click(panel, cx)))
                 .on_key_down(cx.listener(move |panel, event: &KeyDownEvent, _, cx| {
                     if matches!(event.keystroke.key.as_str(), "enter" | "space") && !event.is_held {
@@ -153,8 +153,8 @@ fn button(
 }
 
 impl Render for Options {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = Palette::current(cx);
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = Palette::for_window(window, cx);
         let settings = cx.global::<Settings>();
         let now = SystemTime::now();
         div()
@@ -170,7 +170,7 @@ impl Render for Options {
             .bg(palette.app)
             .text_color(palette.text)
             .font_family("IBM Plex Sans")
-            .text_size(px(14.))
+            .text_size(palette.px(14.))
             .child("Screenshot folder")
             .child(
                 div()

@@ -130,7 +130,7 @@ pub fn install(cx: &mut App, started_at_login: bool) {
                         show(app);
                         if let Some(window) = bar(app) {
                             let _ = window.update(app, |view, _, cx| {
-                                view.show_message(format!("Launch at Login failed. {error}"), cx)
+                                view.show_error(format!("Launch at Login failed. {error}"), cx)
                             });
                         }
                     }),

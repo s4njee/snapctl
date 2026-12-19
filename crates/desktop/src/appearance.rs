@@ -1,5 +1,6 @@
 use crate::theme::{
-    Accent, DEFAULT_ACCENT, DesktopAccent, Palette, Preferences, SWATCHES, THEME_ACCENT, Tint,
+    self, Accent, DEFAULT_ACCENT, Palette, Preferences, SWATCHES, Scale, SystemAppearance, Theme,
+    Tint,
 };
 use gpui::{
     App, Bounds, Context, Div, FocusHandle, KeyDownEvent, Render, Rgba, Role, Stateful, Window,
@@ -23,7 +24,7 @@ pub fn open(cx: &mut App) {
         let _ = window.update(cx, |_, window, _| window.activate_window());
         return;
     }
-    let bounds = Bounds::centered(None, size(px(535.), px(450.)), cx);
+    let bounds = Bounds::centered(None, theme::window_size(cx, 535., 620.), cx);
     if let Err(error) = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -152,11 +153,11 @@ fn choice(
         .justify_center()
         .gap_2()
         .px_3()
-        .h(px(34.))
+        .h(palette.px(34.))
         .rounded(px(3.))
         .border_1()
         .bg(if selected {
-            palette.accent.opacity(0.10)
+            palette.selected()
         } else {
             palette.elevated
         })
@@ -166,7 +167,7 @@ fn choice(
             palette.border
         })
         .when_some(chip, |button, color| {
-            button.child(div().size(px(15.)).rounded(px(2.)).bg(color))
+            button.child(div().size(palette.px(15.)).rounded(px(2.)).bg(color))
         })
         .when(!enabled, |button| button.opacity(0.5))
         .when(enabled, |button| {
@@ -175,7 +176,7 @@ fn choice(
                 .tab_stop(true)
                 .cursor_pointer()
                 .hover(|style| style.bg(palette.control_hover))
-                .focus_visible(|style| style.border_color(palette.text))
+                .focus(|style| style.border_color(palette.focus))
                 .on_click(cx.listener(move |panel, _, _, cx| click(panel, cx)))
                 .on_key_down(cx.listener(move |panel, event: &KeyDownEvent, _, cx| {
                     if matches!(event.keystroke.key.as_str(), "enter" | "space") && !event.is_held {
@@ -189,9 +190,9 @@ fn choice(
 
 impl Render for Appearance {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = Palette::current(cx);
+        let palette = Palette::for_window(window, cx);
         let preferences = *cx.global::<Preferences>();
-        let desktop = cx.global::<DesktopAccent>().0;
+        let desktop = cx.global::<SystemAppearance>().accent;
         let hex_selection = self.hex_selected && self.hex_focus.is_focused(window);
         let row = || div().flex().flex_wrap().items_center().gap_2();
         div()
@@ -207,7 +208,29 @@ impl Render for Appearance {
             .bg(palette.app)
             .text_color(palette.text)
             .font_family("IBM Plex Sans")
-            .text_size(px(14.))
+            .text_size(palette.px(14.))
+            .child("Theme")
+            .child(
+                row().id("theme-choices").children(
+                    [
+                        ("Blackbird", Theme::Blackbird),
+                        ("Follow system", Theme::System),
+                        ("Light", Theme::Light),
+                        ("Dark", Theme::Dark),
+                        ("High contrast", Theme::HighContrast),
+                    ]
+                    .map(|(label, theme)| {
+                        choice(
+                            label,
+                            preferences.theme == theme,
+                            None,
+                            true,
+                            cx,
+                            move |panel, cx| panel.change(cx, |p| p.theme = theme),
+                        )
+                    }),
+                ),
+            )
             .child("Accent")
             .child(
                 row()
@@ -215,16 +238,16 @@ impl Render for Appearance {
                     .child(choice(
                         "Default",
                         preferences.accent == Accent::Default,
-                        Some(rgb(DEFAULT_ACCENT)),
-                        true,
+                        Some(palette.default_accent),
+                        !palette.high_contrast,
                         cx,
                         |panel, cx| panel.change(cx, |p| p.accent = Accent::Default),
                     ))
                     .child(choice(
                         "Theme",
                         preferences.accent == Accent::Theme,
-                        Some(rgb(THEME_ACCENT)),
-                        true,
+                        Some(palette.theme_accent),
+                        !palette.high_contrast,
                         cx,
                         |panel, cx| panel.change(cx, |p| p.accent = Accent::Theme),
                     ))
@@ -232,7 +255,7 @@ impl Render for Appearance {
                         "Desktop",
                         preferences.accent == Accent::Desktop,
                         desktop.map(rgb),
-                        desktop.is_some(),
+                        desktop.is_some() && !palette.high_contrast,
                         cx,
                         |panel, cx| panel.change(cx, |p| p.accent = Accent::Desktop),
                     )),
@@ -245,7 +268,7 @@ impl Render for Appearance {
                             label,
                             preferences.accent == Accent::Custom(ink),
                             Some(rgb(ink)),
-                            true,
+                            !palette.high_contrast,
                             cx,
                             move |panel, cx| panel.change(cx, |p| p.accent = Accent::Custom(ink)),
                         )
@@ -259,9 +282,8 @@ impl Render for Appearance {
                             .id("custom-accent")
                             .role(Role::TextInput)
                             .aria_label("Custom accent hexadecimal value")
-                            .track_focus(&self.hex_focus)
-                            .w(px(102.))
-                            .h(px(34.))
+                            .w(palette.px(102.))
+                            .h(palette.px(34.))
                             .px_3()
                             .flex()
                             .items_center()
@@ -272,24 +294,29 @@ impl Render for Appearance {
                             })
                             .border_1()
                             .border_color(if self.hex_focus.is_focused(window) {
-                                palette.accent
+                                palette.focus
                             } else {
                                 palette.border
                             })
                             .rounded(px(3.))
                             .font_family("IBM Plex Mono")
-                            .on_click(cx.listener(|panel, _, window, cx| {
-                                window.focus(&panel.hex_focus, cx);
-                                panel.hex_selected = true;
-                                cx.notify();
-                            }))
+                            .when(palette.high_contrast, |field| field.opacity(0.5))
+                            .when(!palette.high_contrast, |field| {
+                                field.track_focus(&self.hex_focus).on_click(cx.listener(
+                                    |panel, _, window, cx| {
+                                        window.focus(&panel.hex_focus, cx);
+                                        panel.hex_selected = true;
+                                        cx.notify();
+                                    },
+                                ))
+                            })
                             .child(format!("#{}", self.hex)),
                     )
                     .child(choice(
                         "Apply",
                         false,
                         parse_hex(&self.hex).map(rgb),
-                        true,
+                        !palette.high_contrast,
                         cx,
                         Appearance::custom,
                     )),
@@ -303,12 +330,40 @@ impl Render for Appearance {
                             label,
                             preferences.tint == tint,
                             None,
-                            true,
+                            palette.tints_allowed,
                             cx,
                             move |panel, cx| panel.change(cx, |p| p.tint = tint),
                         )
                     })),
             )
+            .child("Interface size")
+            .child(
+                row().id("scales").children(
+                    [
+                        ("100%", Scale::Normal),
+                        ("125%", Scale::Large),
+                        ("150%", Scale::ExtraLarge),
+                    ]
+                    .map(|(label, scale)| {
+                        choice(
+                            label,
+                            preferences.scale == scale,
+                            None,
+                            true,
+                            cx,
+                            move |panel, cx| panel.change(cx, |p| p.scale = scale),
+                        )
+                    }),
+                ),
+            )
+            .child(row().child(choice(
+                "Reduce motion",
+                preferences.reduce_motion,
+                None,
+                true,
+                cx,
+                |panel, cx| panel.change(cx, |p| p.reduce_motion = !p.reduce_motion),
+            )))
             .child(row().child(choice(
                 "Reset appearance",
                 false,

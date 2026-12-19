@@ -22,6 +22,11 @@ enum FinishedCapture {
     Screenshot(screenshot::Delivery),
 }
 
+enum Notice {
+    Info(String),
+    Error(String),
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Control {
     Screenshot,
@@ -159,7 +164,7 @@ pub struct CaptureBar {
     choices: Choices,
     previous: Choices,
     busy: bool,
-    message: Option<String>,
+    message: Option<Notice>,
     #[cfg(target_os = "linux")]
     portal: std::sync::Arc<std::sync::Mutex<snapctl_capture::PreviousSource>>,
     #[cfg(target_os = "linux")]
@@ -255,7 +260,7 @@ impl CaptureBar {
         self.message = settings
             .save()
             .err()
-            .map(|error| format!("Could not remember screenshot settings. {error}"));
+            .map(|error| Notice::Error(format!("Could not remember screenshot settings. {error}")));
         cx.notify();
     }
 
@@ -294,8 +299,8 @@ impl CaptureBar {
     }
 
     #[cfg(target_os = "linux")]
-    pub fn show_message(&mut self, message: String, cx: &mut Context<Self>) {
-        self.message = Some(message);
+    pub fn show_error(&mut self, message: String, cx: &mut Context<Self>) {
+        self.message = Some(Notice::Error(message));
         cx.notify();
     }
 
@@ -368,7 +373,7 @@ impl CaptureBar {
             let req = self.choices.request();
             self.busy = true;
             window.focus(&self.root, cx);
-            self.message = Some(
+            self.message = Some(Notice::Info(
                 if req.seconds.is_some() {
                     match req.audio {
                         Audio::Off => "Record 60 seconds · audio off",
@@ -381,7 +386,7 @@ impl CaptureBar {
                     "Choose a source in the system picker. Esc cancels."
                 }
                 .into(),
-            );
+            ));
             #[cfg(target_os = "linux")]
             let control = {
                 cx.defer(|cx| {
@@ -530,16 +535,28 @@ impl CaptureBar {
                         }
                     }
                     bar.message = Some(match result {
-                        Ok(FinishedCapture::File(message)) => message,
+                        Ok(FinishedCapture::File(message)) => Notice::Info(message),
                         #[cfg(target_os = "linux")]
                         Ok(FinishedCapture::Screenshot(delivery)) => {
                             let message = delivery.message();
+                            let failed = delivery.failed();
                             cx.defer(move |cx| {
                                 if let Err(error) = crate::screenshot_preview::open(delivery, cx) {
                                     eprintln!("Open screenshot preview. {error:#}");
                                 }
                             });
-                            message
+                            if failed {
+                                Notice::Error(message)
+                            } else {
+                                Notice::Info(message)
+                            }
+                        }
+                        #[cfg(target_os = "linux")]
+                        Err(err) if err.is::<CaptureCancelled>() => {
+                            if req.seconds.is_none() && req.source != Source::Window {
+                                cx.defer(crate::show);
+                            }
+                            Notice::Info("Selection cancelled".into())
                         }
                         Err(err) => {
                             eprintln!("{err:#}");
@@ -547,7 +564,7 @@ impl CaptureBar {
                             if req.seconds.is_none() && req.source != Source::Window {
                                 cx.defer(crate::show);
                             }
-                            format!("{err}")
+                            Notice::Error(format!("{err}"))
                         }
                     });
                     cx.notify();
@@ -577,7 +594,7 @@ impl CaptureBar {
             }
             "escape" if !self.busy => {
                 self.choices = self.previous;
-                self.message = Some("Selection cancelled".into());
+                self.message = Some(Notice::Info("Selection cancelled".into()));
                 window.focus(&self.root, cx);
                 cx.notify();
             }
@@ -704,7 +721,7 @@ impl CaptureBar {
         };
         let fill = match (primary, selected, control) {
             (true, _, _) => palette.accent,
-            (_, true, _) => palette.accent.opacity(0.10),
+            (_, true, _) => palette.selected(),
             (_, _, Hide) => palette.toolbar,
             _ => palette.elevated,
         };
@@ -717,18 +734,24 @@ impl CaptureBar {
             .items_center()
             .justify_center()
             .gap_2()
-            .h(px(34.))
-            .px(px(12.))
+            .h(palette.px(34.))
+            .px(palette.px(12.))
             .rounded(px(3.))
             .border_1()
             .when(matches!(control, Display | Window | Region), |s| {
-                s.flex_1().h(px(48.))
+                s.flex_1().h(palette.px(48.))
             })
             .when(control == Start, |s| {
-                s.w(px(132.)).font_weight(FontWeight::SEMIBOLD)
+                s.w(palette.px(132.)).font_weight(FontWeight::SEMIBOLD)
             })
             .bg(fill)
-            .border_color(if selected { palette.accent } else { fill })
+            .border_color(if selected {
+                palette.accent
+            } else if palette.high_contrast {
+                palette.border
+            } else {
+                fill
+            })
             .text_color(color)
             .when(disabled, |s| s.opacity(0.55))
             .when(!disabled, |s| {
@@ -742,12 +765,13 @@ impl CaptureBar {
                     })
                 })
             })
-            .focus_visible(|s| s.border_color(palette.text))
+            .focus(|s| s.border_color(palette.focus))
             .on_click(cx.listener(move |bar, _, window, cx| bar.activate(control, window, cx)))
             .when_some(glyph, |s, glyph| {
                 s.child(icons::icon(
                     glyph,
                     if selected { palette.accent } else { color },
+                    palette.px(17.),
                 ))
             })
             .when(show_label, |s| s.child(label))
@@ -755,8 +779,8 @@ impl CaptureBar {
 }
 
 impl Render for CaptureBar {
-    fn render(&mut self, _: &mut GpuiWindow, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = Palette::current(cx);
+    fn render(&mut self, window: &mut GpuiWindow, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = Palette::for_window(window, cx);
         let request = self.choices.request();
         let hint = match request.source {
             #[cfg(target_os = "linux")]
@@ -767,7 +791,7 @@ impl Render for CaptureBar {
             _ => "Choose a display. Move controls to a different display or use Hide.",
         };
         #[cfg(target_os = "linux")]
-        let status = self.control.as_ref().map(|session| {
+        let active_status = self.control.as_ref().map(|session| {
             let status = session.status();
             let time = status.elapsed.as_secs();
             let audio = match request.audio {
@@ -777,21 +801,81 @@ impl Render for CaptureBar {
                 Audio::Both => "microphone and system audio",
             };
             match status.phase {
-                Phase::Selecting => "Choose a source in the system picker.".into(),
-                Phase::Countdown => format!(
-                    "Starting in {} s",
-                    status.remaining.as_secs_f64().ceil() as u64
+                Phase::Selecting => (
+                    "Choose a source in the system picker.".into(),
+                    icons::CLOCK,
+                    palette.muted,
+                    false,
                 ),
-                Phase::Recording if !self.choices.recording => "Capturing screenshot…".into(),
+                Phase::Countdown => (
+                    format!(
+                        "Starting in {} s",
+                        status.remaining.as_secs_f64().ceil() as u64
+                    ),
+                    icons::CLOCK,
+                    palette.warning,
+                    false,
+                ),
+                Phase::Recording if !self.choices.recording => (
+                    "Capturing screenshot…".into(),
+                    icons::CAMERA,
+                    palette.accent,
+                    false,
+                ),
                 Phase::Recording => {
-                    format!("Recording {:02}:{:02} · {audio}", time / 60, time % 60)
+                    let ink = if palette.reduced_motion {
+                        palette.error
+                    } else {
+                        let cycle =
+                            (status.elapsed.as_secs_f32() * std::f32::consts::TAU / 1.6).cos();
+                        palette.error.opacity(0.82 + 0.18 * cycle)
+                    };
+                    (
+                        format!("Recording {:02}:{:02} · {audio}", time / 60, time % 60),
+                        icons::RECORDING,
+                        ink,
+                        true,
+                    )
                 }
-                Phase::Paused => format!("Paused {:02}:{:02} · {audio}", time / 60, time % 60),
-                Phase::Finalizing => "Finishing the capture…".into(),
+                Phase::Paused => (
+                    format!("Paused {:02}:{:02} · {audio}", time / 60, time % 60),
+                    icons::PAUSED,
+                    palette.warning,
+                    true,
+                ),
+                Phase::Finalizing => (
+                    "Finishing the capture…".into(),
+                    icons::CLOCK,
+                    palette.muted,
+                    false,
+                ),
             }
         });
         #[cfg(not(target_os = "linux"))]
-        let status: Option<String> = None;
+        let active_status = self.busy.then(|| {
+            (
+                "Capture in progress…".into(),
+                if self.choices.recording {
+                    icons::RECORDING
+                } else {
+                    icons::CLOCK
+                },
+                palette.accent,
+                false,
+            )
+        });
+        let (message, glyph, ink, timed) = active_status.unwrap_or_else(|| match &self.message {
+            Some(Notice::Info(text)) => (text.clone(), icons::READY, palette.muted, false),
+            Some(Notice::Error(text)) => {
+                (format!("Error. {text}"), icons::ERROR, palette.error, false)
+            }
+            None => (
+                format!("Ready · {hint}"),
+                icons::READY,
+                palette.muted,
+                false,
+            ),
+        });
         let row = || div().flex().items_center().gap_2();
         div()
             .track_focus(&self.root)
@@ -802,12 +886,12 @@ impl Render for CaptureBar {
             .bg(palette.app)
             .text_color(palette.text)
             .font_family("IBM Plex Sans")
-            .text_size(px(14.))
+            .text_size(palette.px(14.))
             .child(
                 row()
                     .justify_between()
                     .px_4()
-                    .h(px(56.))
+                    .h(palette.px(56.))
                     .bg(palette.toolbar)
                     .border_b_1()
                     .border_color(palette.border)
@@ -898,15 +982,30 @@ impl Render for CaptureBar {
                     )
                     .child(
                         div()
-                            .h(px(36.))
-                            .text_color(palette.muted)
-                            .text_size(px(13.))
-                            .line_height(px(18.))
+                            .id("capture-status")
+                            .role(Role::Status)
+                            .flex()
+                            .items_start()
+                            .gap_2()
+                            .h(palette.px(36.))
+                            .text_color(if glyph == icons::ERROR {
+                                palette.error
+                            } else {
+                                palette.muted
+                            })
+                            .text_size(palette.px(13.))
+                            .line_height(palette.px(18.))
                             .overflow_hidden()
+                            .child(div().flex_shrink_0().child(icons::icon(
+                                glyph,
+                                ink,
+                                palette.px(17.),
+                            )))
                             .child(
-                                status
-                                    .or_else(|| self.message.clone())
-                                    .unwrap_or_else(|| hint.into()),
+                                div()
+                                    .min_w_0()
+                                    .when(timed, |text| text.font_family("IBM Plex Mono"))
+                                    .child(message),
                             ),
                     ),
             )

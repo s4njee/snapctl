@@ -31,17 +31,18 @@ fn show(cx: &mut App) {
         bar.update(cx, |_, window, _| window.activate_window())
             .unwrap();
     } else {
-        let dimensions = size(px(560.), px(244.));
+        let dimensions = theme::window_size(cx, 560., 244.);
         let bounds = Bounds::centered(None, dimensions, cx);
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(dimensions),
+                window_min_size: Some(size(px(560.), px(244.))),
                 app_id: Some("io.github.s4njee.snapctl".into()),
                 ..Default::default()
             },
             |window, cx| {
                 window.set_window_title("Snapctl");
+                theme::observe_window(window, cx);
                 cx.new(|cx| CaptureBar::new(window, cx))
             },
         )

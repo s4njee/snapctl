@@ -60,6 +60,8 @@ The screenshot options remembered the UTC date-and-time filename template and a 
 
 The capture bar and Recent Captures repainted while open when the Blue tint was selected. Both rendered the Blackbird app surface as `#07080A`, and the selected Purple accent stayed `#9B59D0`. The capture bar matched the Plasma portal accent, accepted a custom hex value, restored accent and tint after restart, and reset to the original colors. Automated RGB tests checked all eight swatches and eight tint choices against xxplorer.
 
+Keyboard navigation selected Follow System and Light on Plasma. High Contrast displayed its own yellow accent and a cyan focus border. The 150% setting enlarged the capture bar from 560×244 to 840×366 logical pixels, persisted across restart, and returned to its original size when switched to 100%. An isolated AT-SPI session read the capture bar’s control names. A live recording showed separate ready, recording and paused symbols, kept the reduced-motion indicator steady, and finalized as playable H.264. An unavailable named microphone displayed the error symbol and text.
+
 The Wayland cursor toggle was verified against a fixed-color window. A decoded crop around the cursor changed 165 luminance samples when enabled. Closing the source during a recording finalized 52 H.264 frames and 85 Opus packets in a 1.70-second file. Closing a paused source also preserved a playable 1.17-second two-track file. A two-pause regression run ended with audio and video packet timestamps within 10 ms, with largest packet gaps of 38 ms and 50 ms respectively.
 
 Plasma registered the Linux tray through StatusNotifierItem. Tray actions saved two screenshots, reused the first session's grant on the second shot, and produced a 60.000-second hardware H.264 clip with 1,801 decoded frames. The isolated login toggle passed desktop entry validation, and the standalone capture bar remained available without a tray watcher.
@@ -113,7 +115,7 @@ Use the current local `xcalibur` working tree as the visual reference. The live 
 
 - [x] **E02.1** As a user, I can switch capture mode, source and audio from the compact bar. Keyboard focus follows the visual order, Escape cancels selection and Enter confirms the displayed action.
 - [x] **E02.2** As a user, I can change accent and tint separately and see all open windows update immediately. Persist choices across restarts, support reset, and compare each swatch and tint against the reference with automated RGB tests.
-- [ ] **E02.3** As a low-vision user, I can follow system appearance, choose light, dark or high contrast, enlarge controls and reduce motion. Test keyboard-only operation, accessible names and visible focus. Distinguish idle, recording, paused and error by icon and text even with a red accent.
+- [x] **E02.3** As a low-vision user, I can follow system appearance, choose light, dark or high contrast, enlarge controls and reduce motion. Test keyboard-only operation, accessible names and visible focus. Distinguish idle, recording, paused and error by icon and text even with a red accent.
 
 ### E03 · Tray, shortcuts and session control — M1
 

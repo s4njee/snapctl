@@ -1,11 +1,12 @@
-use crate::theme::Palette;
+use crate::theme::{self, Palette};
 use gpui::{
-    App, Bounds, Context, Render, Window, WindowBounds, WindowOptions, div, prelude::*, px, size,
+    App, Bounds, Context, FocusHandle, KeyDownEvent, Render, Role, Window, WindowBounds,
+    WindowOptions, div, prelude::*, px,
 };
 use std::{path::PathBuf, time::SystemTime};
 
-#[derive(Default)]
 struct Recents {
+    focus: FocusHandle,
     files: Option<Result<Vec<PathBuf>, String>>,
 }
 
@@ -21,7 +22,7 @@ pub fn open(cx: &mut App) {
         });
         return;
     }
-    let bounds = Bounds::centered(None, size(px(460.), px(360.)), cx);
+    let bounds = Bounds::centered(None, theme::window_size(cx, 460., 360.), cx);
     if let Err(error) = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -30,7 +31,9 @@ pub fn open(cx: &mut App) {
         |window, cx| {
             window.set_window_title("Snapctl Recent Captures");
             cx.new(|cx| {
-                let mut recent = Recents::default();
+                let focus = cx.focus_handle();
+                window.focus(&focus, cx);
+                let mut recent = Recents { focus, files: None };
                 recent.refresh(cx);
                 recent
             })
@@ -41,6 +44,16 @@ pub fn open(cx: &mut App) {
 }
 
 impl Recents {
+    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event.keystroke.key.as_str() {
+            "escape" => window.remove_window(),
+            "tab" if event.keystroke.modifiers.shift => window.focus_prev(cx),
+            "tab" => window.focus_next(cx),
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let captures = crate::bar::capture_folder();
         let screenshots = cx.global::<crate::screenshot::Settings>().output_folder();
@@ -91,10 +104,12 @@ fn scan(folders: [PathBuf; 2]) -> std::io::Result<Vec<PathBuf>> {
 }
 
 impl Render for Recents {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = Palette::current(cx);
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = Palette::for_window(window, cx);
         let mut content = div()
             .id("recents")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key))
             .size_full()
             .overflow_y_scroll()
             .flex()
@@ -102,7 +117,9 @@ impl Render for Recents {
             .gap_2()
             .p_4()
             .bg(palette.app)
-            .text_color(palette.text);
+            .text_color(palette.text)
+            .font_family("IBM Plex Sans")
+            .text_size(palette.px(14.));
         match &self.files {
             None => content = content.child("Loading…"),
             Some(Ok(files)) if files.is_empty() => content = content.child("No captures yet."),
@@ -112,6 +129,7 @@ impl Render for Recents {
             Some(Ok(files)) => {
                 for (index, path) in files.iter().enumerate() {
                     let path = path.clone();
+                    let key_path = path.clone();
                     let label = path
                         .file_name()
                         .unwrap_or_default()
@@ -120,12 +138,25 @@ impl Render for Recents {
                     content = content.child(
                         div()
                             .id(("capture", index))
+                            .role(Role::Button)
+                            .aria_label(label.clone())
+                            .focusable()
+                            .tab_stop(true)
                             .p_2()
                             .rounded(px(4.))
                             .bg(palette.elevated)
                             .hover(|style| style.bg(palette.control_hover))
+                            .focus(|style| style.border_1().border_color(palette.focus))
                             .cursor_pointer()
                             .on_click(move |_, _, cx| cx.reveal_path(&path))
+                            .on_key_down(move |event: &KeyDownEvent, _, cx| {
+                                if matches!(event.keystroke.key.as_str(), "enter" | "space")
+                                    && !event.is_held
+                                {
+                                    cx.reveal_path(&key_path);
+                                    cx.stop_propagation();
+                                }
+                            })
                             .child(label),
                     );
                 }

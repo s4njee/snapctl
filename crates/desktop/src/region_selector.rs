@@ -1,4 +1,4 @@
-use crate::theme::Palette;
+use crate::theme::{self, Palette};
 use gpui::{
     App, Bounds, Context, CursorStyle, Div, FocusHandle, Image, ImageFormat, KeyDownEvent,
     MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, Pixels, Point, Role, Stateful, Window,
@@ -33,7 +33,7 @@ pub struct RegionSelector {
 }
 
 pub fn open(prompt: RegionPrompt, cx: &mut App) -> anyhow::Result<WindowHandle<RegionSelector>> {
-    let default = size(px(900.), px(620.));
+    let default = theme::window_size(cx, 900., 620.);
     let bounds = Bounds::centered(None, default, cx);
     cx.open_window(
         WindowOptions {
@@ -64,10 +64,13 @@ pub fn open(prompt: RegionPrompt, cx: &mut App) -> anyhow::Result<WindowHandle<R
 }
 
 impl RegionSelector {
-    fn preview(&self, window: &Window) -> FrameView {
+    fn preview(&self, window: &Window, scale: f32) -> FrameView {
         let viewport = window.viewport_size();
-        let width = (f32::from(viewport.width) - INSET * 2.).max(1.);
-        let height = (f32::from(viewport.height) - TOOLBAR - FOOTER - INSET * 2.).max(1.);
+        let inset = INSET * scale;
+        let toolbar = TOOLBAR * scale;
+        let footer = FOOTER * scale;
+        let width = (f32::from(viewport.width) - inset * 2.).max(1.);
+        let height = (f32::from(viewport.height) - toolbar - footer - inset * 2.).max(1.);
         let (frame_w, frame_h) = (self.frame.width as f32, self.frame.height as f32);
         let fit = (width / frame_w).min(height / frame_h);
         let scale = if self.zoom_center.is_some() {
@@ -84,15 +87,16 @@ impl RegionSelector {
             }
         };
         FrameView {
-            x: INSET + origin(frame_w * scale, width, center_x),
-            y: TOOLBAR + INSET + origin(frame_h * scale, height, center_y),
+            x: inset + origin(frame_w * scale, width, center_x),
+            y: toolbar + inset + origin(frame_h * scale, height, center_y),
             scale,
             size: self.frame,
         }
     }
 
     fn on_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let view = self.preview(window);
+        let scale = Palette::current(cx).scale;
+        let view = self.preview(window, scale);
         let x = f32::from(event.position.x);
         let y = f32::from(event.position.y);
         let pointer = view.pixel(x, y);
@@ -104,8 +108,8 @@ impl RegionSelector {
                 (r.right, r.bottom, r.left, r.top),
             ];
             corners.into_iter().find_map(|(cx, cy, ox, oy)| {
-                let close = (view.x + cx as f32 * view.scale - x).abs() < 10.
-                    && (view.y + cy as f32 * view.scale - y).abs() < 10.;
+                let close = (view.x + cx as f32 * view.scale - x).abs() < 10. * scale
+                    && (view.y + cy as f32 * view.scale - y).abs() < 10. * scale;
                 close.then_some((ox, oy))
             })
         });
@@ -130,7 +134,7 @@ impl RegionSelector {
             return;
         };
         let pointer = self
-            .preview(window)
+            .preview(window, Palette::current(cx).scale)
             .pixel(position.x.into(), position.y.into());
         self.selection =
             Some(Region::between(anchor, pointer)).filter(|rect| rect.fits(self.frame));
@@ -201,8 +205,8 @@ impl RegionSelector {
 
 impl Render for RegionSelector {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = Palette::current(cx);
-        let view = self.preview(window);
+        let palette = Palette::for_window(window, cx);
+        let view = self.preview(window, palette.scale);
         let frame_w = self.frame.width as f32 * view.scale;
         let frame_h = self.frame.height as f32 * view.scale;
         let label = self.selection.map_or_else(
@@ -211,8 +215,8 @@ impl Render for RegionSelector {
         );
         let mut image = div()
             .absolute()
-            .left(px(view.x - INSET))
-            .top(px(view.y - TOOLBAR - INSET))
+            .left(px(view.x - INSET * palette.scale))
+            .top(px(view.y - (TOOLBAR + INSET) * palette.scale))
             .w(px(frame_w))
             .h(px(frame_h))
             .child(
@@ -259,9 +263,9 @@ impl Render for RegionSelector {
                 image = image.child(
                     div()
                         .absolute()
-                        .left(position.x - px(3.))
-                        .top(position.y - px(3.))
-                        .size(px(7.))
+                        .left(position.x - palette.px(3.))
+                        .top(position.y - palette.px(3.))
+                        .size(palette.px(7.))
                         .rounded(px(1.))
                         .bg(rgb(0xffffff))
                         .border_1()
@@ -281,11 +285,11 @@ impl Render for RegionSelector {
             .bg(palette.app)
             .text_color(palette.text)
             .font_family("IBM Plex Sans")
-            .text_size(px(14.))
+            .text_size(palette.px(14.))
             .child(
                 div()
                     .flex()
-                    .h(px(TOOLBAR))
+                    .h(palette.px(TOOLBAR))
                     .flex_shrink_0()
                     .items_center()
                     .justify_between()
@@ -355,7 +359,7 @@ impl Render for RegionSelector {
                     ),
             )
             .child(
-                div().flex_1().min_h_0().p(px(INSET)).child(
+                div().flex_1().min_h_0().p(palette.px(INSET)).child(
                     div()
                         .id("frame-preview")
                         .size_full()
@@ -384,7 +388,7 @@ impl Render for RegionSelector {
             )
             .child(
                 div()
-                    .h(px(FOOTER))
+                    .h(palette.px(FOOTER))
                     .flex_shrink_0()
                     .px_3()
                     .flex()
@@ -415,7 +419,11 @@ fn button(
         .py_2()
         .rounded(px(3.))
         .border_1()
-        .border_color(rgba(0x00000000))
+        .border_color(if palette.high_contrast {
+            palette.border
+        } else {
+            rgba(0x00000000)
+        })
         .bg(if primary {
             palette.accent
         } else {
@@ -426,7 +434,7 @@ fn button(
         } else {
             palette.text
         })
-        .focus_visible(|style| style.border_color(palette.text))
+        .focus(|style| style.border_color(palette.focus))
         .on_click(cx.listener(move |this, _, window, cx| click(this, window, cx)))
         .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
             if matches!(event.keystroke.key.as_str(), "enter" | "space") && !event.is_held {

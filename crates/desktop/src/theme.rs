@@ -1,4 +1,4 @@
-use gpui::{App, Global, Hsla, Rgba, rgb};
+use gpui::{App, Global, Hsla, Pixels, Rgba, Size, Window, WindowAppearance, px, rgb, size};
 
 pub const THEME_ACCENT: u32 = 0xf59e0b;
 pub const DEFAULT_ACCENT: u32 = 0xe5484d;
@@ -95,6 +95,38 @@ impl Tint {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(target_os = "linux", derive(serde::Deserialize, serde::Serialize))]
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+pub enum Theme {
+    #[default]
+    Blackbird,
+    System,
+    Light,
+    Dark,
+    HighContrast,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(target_os = "linux", derive(serde::Deserialize, serde::Serialize))]
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+pub enum Scale {
+    #[default]
+    Normal,
+    Large,
+    ExtraLarge,
+}
+
+impl Scale {
+    fn factor(self) -> f32 {
+        match self {
+            Self::Normal => 1.,
+            Self::Large => 1.25,
+            Self::ExtraLarge => 1.5,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(
     target_os = "linux",
     derive(serde::Deserialize, serde::Serialize),
@@ -103,20 +135,14 @@ impl Tint {
 pub struct Preferences {
     pub accent: Accent,
     pub tint: Tint,
+    pub theme: Theme,
+    pub scale: Scale,
+    pub reduce_motion: bool,
 }
 
 impl Global for Preferences {}
 
 impl Preferences {
-    fn accent(self, desktop: Option<u32>) -> u32 {
-        match self.accent {
-            Accent::Default => DEFAULT_ACCENT,
-            Accent::Theme => THEME_ACCENT,
-            Accent::Desktop => desktop.unwrap_or(THEME_ACCENT),
-            Accent::Custom(value) => value & 0xffffff,
-        }
-    }
-
     #[cfg(target_os = "linux")]
     fn path() -> anyhow::Result<std::path::PathBuf> {
         use anyhow::Context as _;
@@ -158,12 +184,114 @@ impl Preferences {
     }
 }
 
-#[cfg(target_os = "linux")]
-#[derive(Default)]
-pub struct DesktopAccent(pub Option<u32>);
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct SystemAppearance {
+    pub accent: Option<u32>,
+    portal_dark: Option<bool>,
+    native_dark: bool,
+    high_contrast: bool,
+    reduce_motion: bool,
+}
 
-#[cfg(target_os = "linux")]
-impl Global for DesktopAccent {}
+impl Global for SystemAppearance {}
+
+impl SystemAppearance {
+    fn resolve(self, choice: Theme) -> Theme {
+        match choice {
+            Theme::System if self.high_contrast => Theme::HighContrast,
+            Theme::System if self.portal_dark.unwrap_or(self.native_dark) => Theme::Dark,
+            Theme::System => Theme::Light,
+            theme => theme,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+struct BaseColors {
+    canvas: u32,
+    app: u32,
+    panel: u32,
+    toolbar: u32,
+    elevated: u32,
+    hover: u32,
+    track: u32,
+    border: u32,
+    text: u32,
+    muted: u32,
+    accent: u32,
+    error: u32,
+    warning: u32,
+    success: u32,
+}
+
+const BLACKBIRD: BaseColors = BaseColors {
+    canvas: 0x0b0c0d,
+    app: 0x101214,
+    panel: 0x0e1012,
+    toolbar: 0x131619,
+    elevated: 0x1a1e22,
+    hover: 0x1f2429,
+    track: 0x1e2226,
+    border: 0x26292e,
+    text: 0xe8eaed,
+    muted: 0x9aa0a7,
+    accent: THEME_ACCENT,
+    error: 0xe0705a,
+    warning: 0xc9a86a,
+    success: 0x3fb950,
+};
+
+const LIGHT: BaseColors = BaseColors {
+    canvas: 0xdfe2e6,
+    app: 0xf7f8f9,
+    panel: 0xfcfcfd,
+    toolbar: 0xf3f4f6,
+    elevated: 0xffffff,
+    hover: 0xe4e7eb,
+    track: 0xe2e5e9,
+    border: 0xd3d8dd,
+    text: 0x121518,
+    muted: 0x474e56,
+    accent: 0x9a4a06,
+    error: 0xb42318,
+    warning: 0x805300,
+    success: 0x1a7f37,
+};
+
+const DARK: BaseColors = BaseColors {
+    canvas: 0x080808,
+    app: 0x161616,
+    panel: 0x161616,
+    toolbar: 0x161616,
+    elevated: 0x242424,
+    hover: 0x2e2e2e,
+    track: 0x2e2e2e,
+    border: 0x2d2d2d,
+    text: 0xfafafa,
+    muted: 0xaeaeae,
+    accent: 0x3b5cf6,
+    error: 0xf17471,
+    warning: 0xf2cf76,
+    success: 0x6bd586,
+};
+
+const HIGH_CONTRAST: BaseColors = BaseColors {
+    canvas: 0x000000,
+    app: 0x000000,
+    panel: 0x000000,
+    toolbar: 0x000000,
+    elevated: 0x000000,
+    hover: 0x404040,
+    track: 0x3a3a3a,
+    border: 0xffffff,
+    text: 0xffffff,
+    muted: 0xf0f0f0,
+    accent: 0xffff00,
+    error: 0xff5555,
+    warning: 0xffff00,
+    success: 0x00ff66,
+};
 
 #[derive(Clone, Copy)]
 pub struct Palette {
@@ -181,36 +309,111 @@ pub struct Palette {
     pub text: Rgba,
     pub muted: Rgba,
     pub accent: Rgba,
+    #[cfg(target_os = "linux")]
+    pub theme_accent: Rgba,
+    #[cfg(target_os = "linux")]
+    pub default_accent: Rgba,
     pub on_accent: Rgba,
+    pub focus: Rgba,
+    pub error: Rgba,
+    #[cfg(target_os = "linux")]
+    pub warning: Rgba,
+    #[cfg(target_os = "linux")]
+    pub success: Rgba,
+    pub high_contrast: bool,
+    #[cfg(target_os = "linux")]
+    pub tints_allowed: bool,
+    #[cfg(any(target_os = "linux", test))]
+    pub reduced_motion: bool,
+    pub scale: f32,
 }
 
 impl Global for Palette {}
 
 impl Palette {
-    fn blackbird(preferences: Preferences, desktop: Option<u32>) -> Self {
-        let bg = |color| preferences.tint.apply(rgb(color), 0.45);
-        let accent = preferences.accent(desktop);
+    fn build(preferences: Preferences, system: SystemAppearance) -> Self {
+        let theme = system.resolve(preferences.theme);
+        let colors = match theme {
+            Theme::Blackbird => BLACKBIRD,
+            Theme::Light | Theme::System => LIGHT,
+            Theme::Dark => DARK,
+            Theme::HighContrast => HIGH_CONTRAST,
+        };
+        let high_contrast = theme == Theme::HighContrast;
+        let tints_allowed = matches!(theme, Theme::Blackbird | Theme::Dark);
+        let tint = if tints_allowed {
+            preferences.tint
+        } else {
+            Tint::Theme
+        };
+        let bg = |color| tint.apply(rgb(color), 0.45);
+        let default_accent = if theme == Theme::Blackbird {
+            DEFAULT_ACCENT
+        } else {
+            colors.accent
+        };
+        let accent = match preferences.accent {
+            _ if high_contrast => colors.accent,
+            Accent::Default => default_accent,
+            Accent::Theme => colors.accent,
+            Accent::Desktop => system.accent.unwrap_or(colors.accent),
+            Accent::Custom(value) => value & 0xffffff,
+        };
         Self {
             #[cfg(target_os = "linux")]
-            canvas: bg(0x0b0c0d),
-            app: bg(0x101214),
+            canvas: bg(colors.canvas),
+            app: bg(colors.app),
             #[cfg(any(target_os = "linux", test))]
-            panel: bg(0x0e1012),
-            toolbar: bg(0x131619),
-            elevated: bg(0x1a1e22),
-            control_hover: bg(0x1f2429),
+            panel: bg(colors.panel),
+            toolbar: bg(colors.toolbar),
+            elevated: bg(colors.elevated),
+            control_hover: bg(colors.hover),
             #[cfg(target_os = "linux")]
-            track: bg(0x1e2226),
-            border: preferences.tint.apply(rgb(0x26292e), 1.),
-            text: rgb(0xe8eaed),
-            muted: rgb(0x9aa0a7),
+            track: bg(colors.track),
+            border: tint.apply(rgb(colors.border), 1.),
+            text: rgb(colors.text),
+            muted: rgb(colors.muted),
             accent: rgb(accent),
+            #[cfg(target_os = "linux")]
+            theme_accent: rgb(colors.accent),
+            #[cfg(target_os = "linux")]
+            default_accent: rgb(default_accent),
             on_accent: accent_text(accent),
+            focus: rgb(if high_contrast { 0x00ffff } else { colors.text }),
+            error: rgb(colors.error),
+            #[cfg(target_os = "linux")]
+            warning: rgb(colors.warning),
+            #[cfg(target_os = "linux")]
+            success: rgb(colors.success),
+            high_contrast,
+            #[cfg(target_os = "linux")]
+            tints_allowed,
+            #[cfg(any(target_os = "linux", test))]
+            reduced_motion: preferences.reduce_motion || system.reduce_motion,
+            scale: preferences.scale.factor(),
         }
     }
 
     pub fn current(cx: &App) -> Self {
         *cx.global::<Self>()
+    }
+
+    pub fn for_window(window: &mut Window, cx: &App) -> Self {
+        let palette = Self::current(cx);
+        window.set_rem_size(palette.px(16.));
+        palette
+    }
+
+    pub fn px(self, amount: f32) -> Pixels {
+        px(amount * self.scale)
+    }
+
+    pub fn selected(self) -> Rgba {
+        if self.high_contrast {
+            self.control_hover
+        } else {
+            self.accent.opacity(0.10)
+        }
     }
 }
 
@@ -232,26 +435,43 @@ fn accent_text(color: u32) -> Rgba {
 }
 
 pub fn install(cx: &mut App) {
+    use std::borrow::Cow;
+    let fonts: [&'static [u8]; 3] = [
+        include_bytes!("../assets/fonts/IBMPlexSans-Regular.ttf"),
+        include_bytes!("../assets/fonts/IBMPlexSans-SemiBold.ttf"),
+        include_bytes!("../assets/fonts/IBMPlexMono-Regular.ttf"),
+    ];
+    if let Err(error) = cx
+        .text_system()
+        .add_fonts(fonts.into_iter().map(Cow::Borrowed).collect())
+    {
+        eprintln!("Load bundled fonts. {error:#}");
+    }
     #[cfg(target_os = "linux")]
     cx.set_global(Preferences::load());
     #[cfg(not(target_os = "linux"))]
     cx.set_global(Preferences::default());
-    #[cfg(target_os = "linux")]
-    cx.set_global(DesktopAccent::default());
-    cx.set_global(Palette::blackbird(*cx.global::<Preferences>(), None));
+    cx.set_global(SystemAppearance::default());
+    cx.set_global(Palette::build(
+        *cx.global::<Preferences>(),
+        SystemAppearance::default(),
+    ));
     #[cfg(target_os = "linux")]
     cx.spawn(async move |cx| {
         use futures_lite::StreamExt;
         let Ok(portal) = ashpd::desktop::settings::Settings::new().await else {
             return;
         };
-        if let Ok(accent) = portal.accent_color().await {
-            cx.update(|cx| apply_desktop_accent(accent, cx));
-        }
-        if let Ok(changes) = portal.receive_accent_color_changed().await {
+        let changes = portal.receive_setting_changed().await;
+        let appearance = read_system_appearance(&portal).await;
+        cx.update(|cx| apply_system_appearance(appearance, cx));
+        if let Ok(changes) = changes {
             futures_lite::pin!(changes);
-            while let Some(accent) = changes.next().await {
-                cx.update(|cx| apply_desktop_accent(accent, cx));
+            while let Some(change) = changes.next().await {
+                if change.namespace() == "org.freedesktop.appearance" {
+                    let appearance = read_system_appearance(&portal).await;
+                    cx.update(|cx| apply_system_appearance(appearance, cx));
+                }
             }
         }
     })
@@ -259,19 +479,89 @@ pub fn install(cx: &mut App) {
 }
 
 #[cfg(target_os = "linux")]
-fn apply_desktop_accent(color: ashpd::desktop::Color, cx: &mut App) {
+async fn read_system_appearance(portal: &ashpd::desktop::settings::Settings) -> SystemAppearance {
+    use ashpd::desktop::settings::{ColorScheme, Contrast, ReducedMotion};
     let pack = |value: f64| (value.clamp(0., 1.) * 255.).round() as u32;
-    cx.set_global(DesktopAccent(Some(
-        pack(color.red()) << 16 | pack(color.green()) << 8 | pack(color.blue()),
-    )));
-    refresh(cx);
+    SystemAppearance {
+        accent: portal
+            .accent_color()
+            .await
+            .ok()
+            .map(|color| pack(color.red()) << 16 | pack(color.green()) << 8 | pack(color.blue())),
+        portal_dark: match portal.color_scheme().await {
+            Ok(ColorScheme::PreferDark) => Some(true),
+            Ok(ColorScheme::PreferLight) => Some(false),
+            _ => None,
+        },
+        high_contrast: matches!(portal.contrast().await, Ok(Contrast::High)),
+        reduce_motion: matches!(
+            portal.reduced_motion().await,
+            Ok(ReducedMotion::ReducedMotion)
+        ),
+        native_dark: false,
+    }
 }
 
 #[cfg(target_os = "linux")]
+fn apply_system_appearance(mut appearance: SystemAppearance, cx: &mut App) {
+    let previous = *cx.global::<SystemAppearance>();
+    appearance.native_dark = previous.native_dark;
+    if appearance != previous {
+        cx.set_global(appearance);
+        refresh(cx);
+    }
+}
+
+pub fn observe_window(window: &mut Window, cx: &mut App) {
+    fn update(window: &mut Window, cx: &mut App) {
+        let dark = matches!(
+            window.appearance(),
+            WindowAppearance::Dark | WindowAppearance::VibrantDark
+        );
+        let system = cx.global_mut::<SystemAppearance>();
+        if system.native_dark != dark {
+            system.native_dark = dark;
+            refresh(cx);
+        }
+    }
+    update(window, cx);
+    window.observe_window_appearance(update).detach();
+}
+
+pub fn window_size(cx: &App, width: f32, height: f32) -> Size<Pixels> {
+    let palette = Palette::current(cx);
+    let dimensions = size(palette.px(width), palette.px(height));
+    if let Some(display) = cx.primary_display() {
+        let available = display.visible_bounds().size;
+        dimensions.min(&size(available.width - px(24.), available.height - px(48.)))
+    } else {
+        dimensions
+    }
+}
+
 pub fn refresh(cx: &mut App) {
-    let preferences = *cx.global::<Preferences>();
-    let desktop = cx.global::<DesktopAccent>().0;
-    cx.set_global(Palette::blackbird(preferences, desktop));
+    let old_scale = Palette::current(cx).scale;
+    let palette = Palette::build(
+        *cx.global::<Preferences>(),
+        *cx.global::<SystemAppearance>(),
+    );
+    cx.set_global(palette);
+    if old_scale != palette.scale {
+        let factor = palette.scale / old_scale;
+        cx.defer(move |cx| {
+            for handle in cx.windows() {
+                let _ = handle.update(cx, |_, window, cx| {
+                    let mut dimensions = window.viewport_size().map(|length| length * factor);
+                    if let Some(display) = window.display(cx) {
+                        let available = display.visible_bounds().size;
+                        dimensions = dimensions
+                            .min(&size(available.width - px(24.), available.height - px(48.)));
+                    }
+                    window.resize(dimensions);
+                });
+            }
+        });
+    }
     cx.refresh_windows();
 }
 
@@ -307,12 +597,16 @@ mod tests {
             (Accent::Custom(0x20a0ef), None, 0x20a0ef),
         ];
         for (accent, desktop, expected) in colors {
-            let palette = Palette::blackbird(
+            let palette = Palette::build(
                 Preferences {
                     accent,
                     tint: Tint::Theme,
+                    ..Preferences::default()
                 },
-                desktop,
+                SystemAppearance {
+                    accent: desktop,
+                    ..SystemAppearance::default()
+                },
             );
             assert_eq!(rounded(palette.accent), expected);
         }
@@ -334,12 +628,13 @@ mod tests {
             [0x0a0807, 0x090706, 0x0b0a08, 0x0f0d0c, 0x2b2a28],
         ];
         for ((label, tint), expected) in Tint::CHOICES.into_iter().zip(expected) {
-            let palette = Palette::blackbird(
+            let palette = Palette::build(
                 Preferences {
                     accent: Accent::Custom(0x3478f6),
                     tint,
+                    ..Preferences::default()
                 },
-                None,
+                SystemAppearance::default(),
             );
             assert_eq!(
                 [
@@ -366,10 +661,58 @@ mod tests {
         let actual = Preferences {
             accent: Accent::Custom(0xe5484d),
             tint: Tint::Teal,
+            ..Preferences::default()
         };
         let encoded = serde_json::to_vec(&actual)?;
         assert_eq!(serde_json::from_slice::<Preferences>(&encoded)?, actual);
         assert_ne!(actual.accent, Preferences::default().accent);
         Ok(())
+    }
+
+    #[test]
+    fn system_theme_and_motion_follow_desktop_with_high_contrast_priority() {
+        let preferences = Preferences {
+            theme: Theme::System,
+            tint: Tint::Blue,
+            scale: Scale::Large,
+            ..Preferences::default()
+        };
+        let light = Palette::build(
+            preferences,
+            SystemAppearance {
+                portal_dark: Some(false),
+                native_dark: true,
+                ..SystemAppearance::default()
+            },
+        );
+        assert_eq!(light.app, rgb(0xf7f8f9));
+        assert_eq!(light.scale, 1.25);
+        assert!(!light.reduced_motion);
+        let high = Palette::build(
+            preferences,
+            SystemAppearance {
+                portal_dark: Some(false),
+                high_contrast: true,
+                reduce_motion: true,
+                accent: Some(0xff0000),
+                ..SystemAppearance::default()
+            },
+        );
+        assert_eq!(high.app, rgb(0x000000));
+        assert_eq!(high.accent, rgb(0xffff00));
+        assert_eq!(high.focus, rgb(0x00ffff));
+        assert!(high.reduced_motion);
+        let forced_dark = Palette::build(
+            Preferences {
+                theme: Theme::Dark,
+                tint: Tint::Theme,
+                reduce_motion: true,
+                ..preferences
+            },
+            SystemAppearance::default(),
+        );
+        assert_eq!(forced_dark.accent, rgb(0x3b5cf6));
+        assert_eq!(forced_dark.app, rgb(0x161616));
+        assert!(forced_dark.reduced_motion);
     }
 }

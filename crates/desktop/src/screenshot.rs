@@ -264,6 +264,10 @@ impl Delivery {
         self.saved.as_ref().is_some_and(Result::is_err)
     }
 
+    pub fn failed(&self) -> bool {
+        self.failed_to_save() || self.copied.as_ref().is_some_and(Result::is_err)
+    }
+
     pub fn message(&self) -> String {
         let copy = self.copied.as_ref().map(|result| match result {
             Ok(()) => "Copied PNG".to_string(),

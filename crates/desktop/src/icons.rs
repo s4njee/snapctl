@@ -1,4 +1,4 @@
-use gpui::{Rgba, Styled, Svg, px, svg};
+use gpui::{Pixels, Rgba, Styled, Svg, svg};
 
 pub const DISPLAY: &str =
     r#"<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M12 17v4M8 21h8"/>"#;
@@ -10,10 +10,19 @@ pub const VIDEO: &str =
     r#"<rect x="2" y="5" width="14" height="14" rx="2"/><path d="m16 10 6-4v12l-6-4Z"/>"#;
 #[cfg(target_os = "linux")]
 pub const APPEARANCE: &str = r#"<circle cx="12" cy="12" r="9"/><path d="M12 3v18"/>"#;
+pub const READY: &str = r#"<path d="m5 12 4 4L19 6"/>"#;
+pub const RECORDING: &str = r#"<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/>"#;
+#[cfg(target_os = "linux")]
+pub const PAUSED: &str = r#"<path d="M9 5v14m6-14v14"/>"#;
+pub const ERROR: &str = r#"<path d="M12 3 2 20h20L12 3Zm0 6v4m0 3h.01"/>"#;
+pub const CLOCK: &str = r#"<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>"#;
 
-pub fn icon(path: &str, color: Rgba) -> Svg {
+pub fn icon(path: &str, color: Rgba, dimension: Pixels) -> Svg {
     let data = format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="white" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round">{path}</svg>"#
     );
-    svg().data(data.as_bytes()).size(px(17.)).text_color(color)
+    svg()
+        .data(data.as_bytes())
+        .size(dimension)
+        .text_color(color)
 }

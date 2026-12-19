@@ -1,8 +1,8 @@
-use crate::theme::Palette;
+use crate::theme::{self, Palette};
 use anyhow::Context as _;
 use gpui::{
-    App, Bounds, Context, Div, Global, SharedString, Stateful, Window, WindowBounds, WindowOptions,
-    div, prelude::*, px, rgb, size,
+    App, Bounds, Context, Div, FocusHandle, Global, KeyDownEvent, Role, SharedString, Stateful,
+    Window, WindowBounds, WindowOptions, div, prelude::*, px,
 };
 use serde::{Deserialize, Serialize};
 use snapctl_capture::audio::{AudioDevices, AudioInventory, measure_audio};
@@ -90,6 +90,7 @@ impl DeviceKind {
 }
 
 struct InputWindow {
+    focus: FocusHandle,
     kind: DeviceKind,
     inventory: Option<AudioInventory>,
     feedback: Option<String>,
@@ -106,7 +107,7 @@ pub fn open(cx: &mut App) {
         let _ = window.update(cx, |_, window, _| window.activate_window());
         return;
     }
-    let dimensions = size(px(460.), px(380.));
+    let dimensions = theme::window_size(cx, 460., 380.);
     let bounds = Bounds::centered(None, dimensions, cx);
     if let Err(err) = cx.open_window(
         WindowOptions {
@@ -115,7 +116,7 @@ pub fn open(cx: &mut App) {
         },
         |window, cx| {
             window.set_window_title("Snapctl Audio Devices");
-            cx.new(InputWindow::new)
+            cx.new(|cx| InputWindow::new(window, cx))
         },
     ) {
         eprintln!("Open microphone settings: {err:#}");
@@ -123,7 +124,19 @@ pub fn open(cx: &mut App) {
 }
 
 impl InputWindow {
-    fn new(cx: &mut Context<Self>) -> Self {
+    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event.keystroke.key.as_str() {
+            "escape" => window.remove_window(),
+            "tab" if event.keystroke.modifiers.shift => window.focus_prev(cx),
+            "tab" => window.focus_next(cx),
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
         cx.spawn(async |view, cx| {
             loop {
                 let worker = cx
@@ -148,6 +161,7 @@ impl InputWindow {
         })
         .detach();
         Self {
+            focus,
             kind: DeviceKind::Mic,
             inventory: None,
             feedback: None,
@@ -209,8 +223,8 @@ impl InputWindow {
 }
 
 impl Render for InputWindow {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = Palette::current(cx);
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = Palette::for_window(window, cx);
         let microphone = cx.global::<AudioSettings>().clone();
         let kind = self.kind;
         let selected = kind.selected(&microphone);
@@ -221,13 +235,13 @@ impl Render for InputWindow {
             .gap_2()
             .flex_1()
             .overflow_y_scroll()
-            .child(
-                button("default", "Follow default", selected.is_none(), palette).on_click(
-                    cx.listener(move |panel, _, _, cx| {
-                        panel.change(cx, |settings| kind.set(settings, None))
-                    }),
-                ),
-            );
+            .child(button(
+                "default",
+                "Follow default",
+                selected.is_none(),
+                cx,
+                move |panel, cx| panel.change(cx, |settings| kind.set(settings, None)),
+            ));
         if let Some(inventory) = &self.inventory {
             let (entries, available) = match kind {
                 DeviceKind::Mic => (
@@ -251,22 +265,20 @@ impl Render for InputWindow {
                 } else {
                     device.description.clone()
                 };
-                devices = devices.child(
-                    button(
-                        ("device", index),
-                        label,
-                        selected.as_ref() == Some(&name),
-                        palette,
-                    )
-                    .on_click(cx.listener(move |panel, _, _, cx| {
+                devices = devices.child(button(
+                    ("device", index),
+                    label,
+                    selected.as_ref() == Some(&name),
+                    cx,
+                    move |panel, cx| {
                         panel.change(cx, |settings| kind.set(settings, Some(name.clone())))
-                    })),
-                );
+                    },
+                ));
             }
             if !available {
                 devices = devices.child(
                     div()
-                        .text_color(rgb(0xe5b967))
+                        .text_color(palette.warning)
                         .child("Selected device unavailable"),
                 );
             }
@@ -275,6 +287,8 @@ impl Render for InputWindow {
         let width = ((peak + 60.) / 60.).clamp(0., 1.) as f32 * 260.;
         let clipping = peak >= -0.1;
         div()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key))
             .size_full()
             .flex()
             .flex_col()
@@ -282,7 +296,8 @@ impl Render for InputWindow {
             .p_4()
             .bg(palette.app)
             .text_color(palette.text)
-            .text_size(px(14.))
+            .font_family("IBM Plex Sans")
+            .text_size(palette.px(14.))
             .child(
                 div().flex().gap_2().children(
                     [
@@ -290,14 +305,12 @@ impl Render for InputWindow {
                         (DeviceKind::Playback, "Playback"),
                     ]
                     .map(|(tab, title)| {
-                        button(title, title, kind == tab, palette).on_click(cx.listener(
-                            move |panel, _, _, cx| {
-                                panel.kind = tab;
-                                panel.peak = None;
-                                panel.feedback = None;
-                                cx.notify();
-                            },
-                        ))
+                        button(title, title, kind == tab, cx, move |panel, cx| {
+                            panel.kind = tab;
+                            panel.peak = None;
+                            panel.feedback = None;
+                            cx.notify();
+                        })
                     }),
                 ),
             )
@@ -308,31 +321,20 @@ impl Render for InputWindow {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(
-                            button("down", "−6 dB", false, palette).on_click(cx.listener(
-                                |panel, _, _, cx| {
-                                    panel
-                                        .change(cx, |mic| mic.gain_db = (mic.gain_db - 6).max(-24));
-                                },
-                            )),
-                        )
+                        .child(button("down", "−6 dB", false, cx, |panel, cx| {
+                            panel.change(cx, |mic| mic.gain_db = (mic.gain_db - 6).max(-24));
+                        }))
                         .child(format!("Gain {:+} dB", microphone.gain_db))
-                        .child(button("up", "+6 dB", false, palette).on_click(cx.listener(
-                            |panel, _, _, cx| {
-                                panel.change(cx, |mic| mic.gain_db = (mic.gain_db + 6).min(18));
-                            },
-                        )))
-                        .child(
-                            button(
-                                "muted",
-                                if microphone.muted { "Muted" } else { "Mute" },
-                                microphone.muted,
-                                palette,
-                            )
-                            .on_click(cx.listener(
-                                |panel, _, _, cx| panel.change(cx, |mic| mic.muted = !mic.muted),
-                            )),
-                        ),
+                        .child(button("up", "+6 dB", false, cx, |panel, cx| {
+                            panel.change(cx, |mic| mic.gain_db = (mic.gain_db + 6).min(18));
+                        }))
+                        .child(button(
+                            "muted",
+                            if microphone.muted { "Muted" } else { "Mute" },
+                            microphone.muted,
+                            cx,
+                            |panel, cx| panel.change(cx, |mic| mic.muted = !mic.muted),
+                        )),
                 )
             })
             .child(
@@ -340,39 +342,37 @@ impl Render for InputWindow {
                     .flex()
                     .items_center()
                     .gap_3()
-                    .child(
-                        button(
-                            "test",
-                            if self.testing {
-                                "Testing…"
-                            } else {
-                                "Test input"
-                            },
-                            false,
-                            palette,
-                        )
-                        .on_click(cx.listener(|panel, _, _, cx| panel.test(cx))),
-                    )
+                    .child(button(
+                        "test",
+                        if self.testing {
+                            "Testing…"
+                        } else {
+                            "Test input"
+                        },
+                        false,
+                        cx,
+                        InputWindow::test,
+                    ))
                     .child(
                         div()
-                            .w(px(260.))
-                            .h(px(8.))
+                            .w(palette.px(260.))
+                            .h(palette.px(8.))
                             .rounded(px(3.))
                             .bg(palette.track)
-                            .child(
-                                div()
-                                    .w(px(width))
-                                    .h_full()
-                                    .rounded(px(3.))
-                                    .bg(rgb(if clipping { 0xe5484d } else { 0x3fa94f })),
-                            ),
+                            .child(div().w(palette.px(width)).h_full().rounded(px(3.)).bg(
+                                if clipping {
+                                    palette.error
+                                } else {
+                                    palette.success
+                                },
+                            )),
                     ),
             )
             .child(
                 div()
-                    .min_h(px(20.))
+                    .min_h(palette.px(20.))
                     .text_color(if clipping {
-                        rgb(0xe5b967)
+                        palette.warning
                     } else {
                         palette.muted
                     })
@@ -389,10 +389,17 @@ fn button(
     id: impl Into<gpui::ElementId>,
     label: impl Into<SharedString>,
     selected: bool,
-    palette: Palette,
+    cx: &Context<InputWindow>,
+    apply: impl Fn(&mut InputWindow, &mut Context<InputWindow>) + Clone + 'static,
 ) -> Stateful<Div> {
+    let palette = Palette::current(cx);
+    let label = label.into();
+    let click = apply.clone();
     div()
         .id(id)
+        .role(Role::Button)
+        .aria_label(label.clone())
+        .aria_selected(selected)
         .focusable()
         .tab_stop(true)
         .cursor_pointer()
@@ -400,13 +407,20 @@ fn button(
         .px_3()
         .py_2()
         .bg(if selected {
-            palette.accent.opacity(0.10)
+            palette.selected()
         } else {
             palette.elevated
         })
         .hover(|style| style.bg(palette.control_hover))
-        .focus_visible(|style| style.border_1().border_color(palette.text))
-        .child(label.into())
+        .focus(|style| style.border_1().border_color(palette.focus))
+        .on_click(cx.listener(move |panel, _, _, cx| click(panel, cx)))
+        .on_key_down(cx.listener(move |panel, event: &KeyDownEvent, _, cx| {
+            if matches!(event.keystroke.key.as_str(), "enter" | "space") && !event.is_held {
+                apply(panel, cx);
+                cx.stop_propagation();
+            }
+        }))
+        .child(label)
 }
 
 #[cfg(test)]

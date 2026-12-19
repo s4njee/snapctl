@@ -1,5 +1,5 @@
 use crate::screenshot::{self, Delivery, ImageClipboard, Settings};
-use crate::theme::Palette;
+use crate::theme::{self, Palette};
 use anyhow::Result;
 use gpui::{
     App, Bounds, Context, Div, FocusHandle, KeyDownEvent, Render, Role, Stateful, Window,
@@ -19,7 +19,7 @@ struct Preview {
 
 pub fn open(capture: Delivery, cx: &mut App) -> Result<()> {
     close(cx);
-    let bounds = Bounds::centered(None, size(px(660.), px(480.)), cx);
+    let bounds = Bounds::centered(None, theme::window_size(cx, 660., 480.), cx);
     cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -265,7 +265,7 @@ impl Preview {
                     .focusable()
                     .tab_stop(true)
                     .cursor_pointer()
-                    .focus_visible(|style| style.border_color(palette.accent))
+                    .focus(|style| style.border_color(palette.focus))
                     .hover(|style| style.bg(palette.control_hover))
                     .on_click(cx.listener(move |preview, _, window, cx| apply(preview, window, cx)))
                     .on_key_down(
@@ -284,8 +284,8 @@ impl Preview {
 }
 
 impl Render for Preview {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = Palette::current(cx);
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = Palette::for_window(window, cx);
         let (width, height) = self.capture.dimensions;
         div()
             .track_focus(&self.focus)
@@ -296,7 +296,7 @@ impl Render for Preview {
             .bg(palette.app)
             .text_color(palette.text)
             .font_family("IBM Plex Sans")
-            .text_size(px(14.))
+            .text_size(palette.px(14.))
             .child(
                 div()
                     .flex_1()
