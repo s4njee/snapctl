@@ -5,6 +5,9 @@ use std::path::Path;
 #[cfg(target_os = "linux")]
 mod linux;
 
+#[cfg(target_os = "linux")]
+pub use linux::PreviousSource;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
     Window,
@@ -44,6 +47,24 @@ impl Request {
     }
 
     pub fn capture(self, output: &Path) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        {
+            self.capture_linux(output, None)
+        }
+        #[cfg(target_os = "macos")]
+        {
+            self.publish(output, |stage| self.mac(stage))
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        anyhow::bail!("Screen capture is not available on this platform")
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn capture_linux(self, output: &Path, previous: Option<&mut PreviousSource>) -> Result<()> {
+        self.publish(output, |stage| linux::capture(self, stage, previous))
+    }
+
+    fn publish(self, output: &Path, capture: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
         ensure!(
             self.seconds.is_none_or(|s| (1..=3600).contains(&s)),
             "duration must be 1–3600 seconds"
@@ -58,10 +79,7 @@ impl Request {
             .tempdir_in(parent)
             .context("create capture directory")?;
         let stage = dir.path().join(format!("clip.{}", self.extension()));
-        #[cfg(target_os = "linux")]
-        linux::capture(self, &stage)?;
-        #[cfg(target_os = "macos")]
-        self.mac(&stage)?;
+        capture(&stage)?;
         ensure!(stage.metadata()?.len() > 0, "empty capture");
         // Publish on the same filesystem, without replacing a file created while recording.
         std::fs::hard_link(&stage, output).context("publish capture")?;

@@ -42,9 +42,13 @@ The [reproducible window probes](README.md#hardware-window-probe) produced the f
 | Linux XWayland test window | GStreamer VA-API on RX 9070 XT | BGRx 640×360 | 60.031 s, 1,801 frames | 121 frames, 121 explicit copies |
 | M1 Max clock window | ScreenCaptureKit and hardware-required VideoToolbox via AVAssetWriter | BGRA 960×604 | 60.000 s, 1,758 frames | 118 frames, 118 explicit copies |
 
-M0 uses GStreamer for Linux capture and FFmpeg for independent verification and fixtures. The macOS adapter is a Swift helper built by Cargo. The tests cover moving windows at a nominal 30 fps. Portal consent, user-selected sources, live audio, sustained 4K60 and driver-internal copy counts remain unverified.
+M0 uses GStreamer for Linux capture and FFmpeg for independent verification and fixtures. The macOS adapter is a Swift helper built by Cargo. The tests cover moving windows at a nominal 30 fps. Sustained 4K60 and driver-internal copy counts remain unverified. See the M1 results below for live portal and audio checks.
 
 The [Mac SSH workflow](README.md#hardware-window-probe) starts a fixture in the logged-in desktop session and keeps the clip on the Mac. With the recorder and its helper denied IP networking and the launch SSH connection closed, the M1 Max produced a 60.000 s hardware H.264 clip with 1,762 decoded frames and zero internal drops. The Mac stayed connected to Wi-Fi during this test.
+
+### M1 validation on Linux
+
+KDE Plasma Wayland approved a generated test window through the ScreenCast portal. The RX 9070 XT encoded 178 frames in 6.003 seconds using VA-API H.264 with DMA-BUF input. The same picker produced a 520×320 PNG. Cancelling produced no file, a stale restore token prompted for a fresh selection, and closing the window released the stream so the picker could be reopened. Window-specific tests used only the generated pattern.
 
 ## Product and design
 
@@ -103,7 +107,7 @@ Use the current local `xcalibur` working tree as the visual reference. The live 
 
 ### E04 · Linux capture and selection — M0–M1 and M3
 
-- [ ] **E04.1** As a Wayland user, I can authorize a display or window via the [ScreenCast portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.ScreenCast.html) and PipeWire. Use the [Screenshot portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Screenshot.html) or one approved stream frame for stills. Cancellation, revoked access and stale restore tokens return to a useful picker.
+- [x] **E04.1** As a Wayland user, I can authorize a display or window via the [ScreenCast portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.ScreenCast.html) and PipeWire. Use the [Screenshot portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Screenshot.html) or one approved stream frame for stills. Cancellation, revoked access and stale restore tokens return to a useful picker.
 - [ ] **E04.2** As a user, I can drag, resize, nudge and reuse a pixel-accurate region inside an approved source. Show dimensions and magnification. Test rotated displays, negative origins, fractional scaling and odd crop sizes. Pad encoder alignment without including an extra strip of desktop.
 - [ ] **E04.3** As a user, I can include or hide the cursor when supported. Handle embedded and metadata cursors without drawing twice. On source loss, stop and preserve the clip. Never substitute another display silently.
 - [ ] **E04.4** As a Linux user, I can see which modes my desktop supports. Extend the Plasma tests to GNOME Wayland and an X11 session in M3. Add a native X11 fallback where portals cannot supply the required source. Explain unavailable modes in place.

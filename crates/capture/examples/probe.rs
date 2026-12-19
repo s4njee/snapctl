@@ -3,9 +3,9 @@ use snapctl_capture::{Audio, Request, Source};
 
 fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
-    let path = args
-        .next()
-        .context("usage: probe OUTPUT [--seconds N] [--copy] [--fixture | --xid XID]")?;
+    let path = args.next().context(
+        "usage: probe OUTPUT [--seconds N | --still] [--copy] [--display | --fixture | --xid XID]",
+    )?;
     let mut req = Request {
         source: Source::Window,
         seconds: Some(60),
@@ -15,6 +15,8 @@ fn main() -> Result<()> {
     while let Some(flag) = args.next() {
         match flag.to_str() {
             Some("--copy") => req.force_copy = true,
+            Some("--still") => req.seconds = None,
+            Some("--display") => req.source = Source::Display,
             Some("--seconds") => {
                 req.seconds = Some(args.next().context("duration")?.to_string_lossy().parse()?)
             }

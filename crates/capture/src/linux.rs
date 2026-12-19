@@ -1,15 +1,34 @@
 use crate::{Audio, Request, Source};
 use anyhow::{Context, Result, bail, ensure};
-use ashpd::desktop::screencast::{Screencast, SelectSourcesOptions, SourceType};
+use ashpd::desktop::{
+    PersistMode, ResponseError,
+    screencast::{Screencast, SelectSourcesOptions, SourceType},
+};
+use futures_lite::{StreamExt, future};
 use gst::prelude::*;
 use std::{
     os::fd::AsRawFd,
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
-pub fn capture(request: Request, path: &Path) -> Result<()> {
+/// An in-memory grant. The portal can invalidate it at any time.
+#[derive(Default)]
+pub struct PreviousSource {
+    grant: Option<(Source, String)>,
+}
+
+impl PreviousSource {
+    pub fn forget(&mut self) {
+        self.grant = None;
+    }
+}
+
+pub fn capture(request: Request, path: &Path, previous: Option<&mut PreviousSource>) -> Result<()> {
     gst::init()?;
     if let Source::XWindow(id) = request.source {
         ensure!(id != 0, "expected a specific X11 window");
@@ -19,41 +38,117 @@ pub fn capture(request: Request, path: &Path) -> Result<()> {
             &format!(
                 "ximagesrc xid={id} show-pointer=false use-damage=false name=source ! video/x-raw,framerate=30/1"
             ),
+            &AtomicBool::new(false),
         );
     }
-    futures_lite::future::block_on(async {
-        let portal = Screencast::new().await?;
+    future::block_on(portal_capture(request, path, previous))
+}
+
+async fn portal_capture(
+    request: Request,
+    path: &Path,
+    mut previous: Option<&mut PreviousSource>,
+) -> Result<()> {
+    let portal = Screencast::new()
+        .await
+        .context("Open the desktop screen-sharing service")?;
+    let kind = if request.source == Source::Window {
+        SourceType::Window
+    } else {
+        SourceType::Monitor
+    };
+    ensure!(
+        portal.available_source_types().await?.contains(kind),
+        "This desktop picker does not offer {kind:?} capture"
+    );
+    let remember = portal.version() >= 4 && previous.is_some();
+    // Restore tokens are single-use. Retain a grant only for the source type that created it.
+    let mut token = previous
+        .as_mut()
+        .and_then(|previous| previous.grant.take())
+        .filter(|(source, _)| *source == request.source)
+        .map(|(_, token)| token);
+    loop {
         let session = portal.create_session(Default::default()).await?;
-        let result = async {
-            let kind = if request.source == Source::Window {
-                SourceType::Window
-            } else {
-                SourceType::Monitor
-            };
-            let options = SelectSourcesOptions::default()
-                .set_sources(Some(kind.into()))
-                .set_multiple(false);
+        let mut options = SelectSourcesOptions::default()
+            .set_sources(Some(kind.into()))
+            .set_multiple(false);
+        if portal.version() >= 4 {
+            options = options
+                .set_persist_mode(if remember {
+                    PersistMode::Application
+                } else {
+                    PersistMode::DoNot
+                })
+                .set_restore_token(token.as_deref());
+        }
+        let selection = async {
             portal.select_sources(&session, options).await?.response()?;
-            let response = portal
+            portal
                 .start(&session, None, Default::default())
                 .await?
-                .response()?;
-            let stream = response.streams().first().context("No source selected")?;
+                .response()
+        }
+        .await;
+        let response = match selection {
+            Ok(response) => response,
+            Err(ashpd::Error::Response(ResponseError::Cancelled)) => {
+                let _ = session.close().await;
+                bail!("Screen sharing cancelled. Choose Capture or Record to try again.");
+            }
+            Err(_) if token.take().is_some() => {
+                let _ = session.close().await;
+                continue;
+            }
+            Err(error) => {
+                let _ = session.close().await;
+                return Err(error)
+                    .context("Screen sharing was unavailable. Open the picker again to retry");
+            }
+        };
+        let result = async {
+            let [stream] = response.streams() else {
+                bail!("The picker did not return one source")
+            };
+            ensure!(
+                stream.source_type().is_none_or(|selected| selected == kind),
+                "The picker returned a different source type"
+            );
+            let mut closed = session.receive_closed().await?;
             let remote = portal
                 .open_pipe_wire_remote(&session, Default::default())
                 .await?;
-            // Keep both the restricted remote and its portal grant alive through EOS.
-            let src = format!(
-                "pipewiresrc name=source fd={} path={} keepalive-time=250",
-                remote.as_raw_fd(),
-                stream.pipe_wire_node_id()
-            );
-            run(request, path, &src)
+            let revoked = Arc::new(AtomicBool::new(false));
+            let worker_revoked = Arc::clone(&revoked);
+            let node = stream.pipe_wire_node_id();
+            let path = path.to_owned();
+            let capture = blocking::unblock(move || {
+                // pipewiresrc duplicates the remote fd when it connects.
+                let source = format!(
+                    "pipewiresrc name=source fd={} path={node} keepalive-time=250",
+                    remote.as_raw_fd()
+                );
+                run(request, &path, &source, &worker_revoked)
+            });
+            future::race(capture, async move {
+                if closed.next().await.is_some() {
+                    revoked.store(true, Ordering::Release);
+                }
+                future::pending().await
+            })
+            .await
         }
         .await;
         let _ = session.close().await;
-        result
-    })
+        if result.is_ok()
+            && let Some(previous) = previous
+        {
+            previous.grant = response
+                .restore_token()
+                .map(|token| (request.source, token.to_owned()));
+        }
+        return result;
+    }
 }
 
 fn encoder() -> Result<gst::ElementFactory> {
@@ -84,7 +179,7 @@ impl Drop for Pipeline {
     }
 }
 
-fn run(req: Request, path: &Path, source: &str) -> Result<()> {
+fn run(req: Request, path: &Path, source: &str, revoked: &AtomicBool) -> Result<()> {
     let region = req.source == Source::CenterRegion;
     let mut description = format!(
         "{source} ! queue max-size-buffers=4 max-size-bytes=0 max-size-time=0 leaky=downstream ! "
@@ -210,9 +305,18 @@ fn run(req: Request, path: &Path, source: &str) -> Result<()> {
     let mut first_frame = None;
     let mut stopping = None;
     loop {
+        ensure!(
+            !revoked.load(Ordering::Acquire),
+            "Screen sharing ended. Choose a source again."
+        );
         if let Some(msg) = bus.timed_pop(gst::ClockTime::from_mseconds(25)) {
             match msg.view() {
                 gst::MessageView::Eos(_) => break,
+                gst::MessageView::Error(e) if e.src().is_some_and(|src| src.name() == "source") => {
+                    return Err(e.error()).context(
+                        "The selected source ended. Open the picker to choose a source again.",
+                    );
+                }
                 gst::MessageView::Error(e) => bail!(
                     "{}: {}",
                     e.src().map(|s| s.name().to_string()).unwrap_or_default(),
@@ -284,11 +388,31 @@ mod tests {
             request,
             &path,
             "videotestsrc name=source num-buffers=1 ! video/x-raw,width=320,height=180",
+            &AtomicBool::new(false),
         )?;
         let png = std::fs::read(path)?;
         assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
         assert_eq!(&png[16..20], &160_u32.to_be_bytes());
         assert_eq!(&png[20..24], &90_u32.to_be_bytes());
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires selecting the generated window in a Wayland session"]
+    fn stale_portal_token_prompts_for_a_window() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("fresh.png");
+        let mut previous = PreviousSource {
+            grant: Some((Source::Window, "deadline-expired-probe-token".into())),
+        };
+        Request {
+            source: Source::Window,
+            seconds: None,
+            audio: Audio::Off,
+            force_copy: false,
+        }
+        .capture_linux(&path, Some(&mut previous))?;
+        assert!(std::fs::read(path)?.starts_with(b"\x89PNG\r\n\x1a\n"));
         Ok(())
     }
 }
