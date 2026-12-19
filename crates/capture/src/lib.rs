@@ -3,6 +3,8 @@ use anyhow::{Context, Result, ensure};
 use std::path::Path;
 
 #[cfg(target_os = "linux")]
+pub mod audio;
+#[cfg(target_os = "linux")]
 mod linux;
 
 #[cfg(target_os = "linux")]
@@ -49,7 +51,7 @@ impl Request {
     pub fn capture(self, output: &Path) -> Result<()> {
         #[cfg(target_os = "linux")]
         {
-            self.capture_linux(output, None)
+            self.capture_linux(output, None, audio::AudioDevices::default())
         }
         #[cfg(target_os = "macos")]
         {
@@ -60,8 +62,15 @@ impl Request {
     }
 
     #[cfg(target_os = "linux")]
-    pub fn capture_linux(self, output: &Path, previous: Option<&mut PreviousSource>) -> Result<()> {
-        self.publish(output, |stage| linux::capture(self, stage, previous))
+    pub fn capture_linux(
+        self,
+        output: &Path,
+        previous: Option<&mut PreviousSource>,
+        devices: audio::AudioDevices,
+    ) -> Result<()> {
+        self.publish(output, |stage| {
+            linux::capture(self, stage, previous, devices)
+        })
     }
 
     fn publish(self, output: &Path, capture: impl FnOnce(&Path) -> Result<()>) -> Result<()> {

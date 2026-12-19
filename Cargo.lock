@@ -5148,6 +5148,8 @@ dependencies = [
  "blocking",
  "futures-lite",
  "gstreamer",
+ "serde",
+ "serde_json",
  "tempfile",
 ]
 
@@ -5166,7 +5168,10 @@ dependencies = [
  "anyhow",
  "gpui-pre",
  "gpui-pre-platform",
+ "serde",
+ "serde_json",
  "snapctl-capture",
+ "tempfile",
 ]
 
 [[package]]

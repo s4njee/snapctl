@@ -1,12 +1,18 @@
 mod bar;
 mod icons;
+#[cfg(target_os = "linux")]
+mod microphone;
 
 use bar::CaptureBar;
 use gpui::{App, Bounds, QuitMode, WindowBounds, WindowOptions, prelude::*, px, size};
 use std::time::Duration;
 
 fn show(cx: &mut App) {
-    if let Some(bar) = cx.windows().first() {
+    if let Some(bar) = cx
+        .windows()
+        .into_iter()
+        .find_map(|window| window.downcast::<CaptureBar>())
+    {
         bar.update(cx, |_, window, _| window.activate_window())
             .unwrap();
     } else {
@@ -34,6 +40,8 @@ fn main() {
     let app = gpui_platform::application();
     app.on_reopen(show);
     app.run(move |cx| {
+        #[cfg(target_os = "linux")]
+        cx.set_global(microphone::Microphone::load());
         cx.set_quit_mode(if smoke {
             QuitMode::Explicit
         } else {

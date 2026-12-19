@@ -1,0 +1,349 @@
+use anyhow::Context as _;
+use gpui::{
+    App, Bounds, Context, Div, Global, SharedString, Stateful, Window, WindowBounds, WindowOptions,
+    div, prelude::*, px, rgb, size,
+};
+use serde::{Deserialize, Serialize};
+use snapctl_capture::audio::{AudioDevices, AudioInventory, measure_audio};
+use std::{io::Write, path::PathBuf, time::Duration};
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Microphone {
+    device: Option<String>,
+    gain_db: i32,
+    muted: bool,
+}
+
+impl Global for Microphone {}
+
+impl Microphone {
+    fn path() -> anyhow::Result<PathBuf> {
+        let config = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+            .context("No configuration directory")?;
+        Ok(config.join("snapctl/microphone.json"))
+    }
+
+    pub fn load() -> Self {
+        let result = Self::path().and_then(|path| match std::fs::read(path) {
+            Ok(data) => Ok(serde_json::from_slice(&data)?),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(error) => Err(error.into()),
+        });
+        result.unwrap_or_else(|err| {
+            eprintln!("Snapctl microphone settings: {err:#}");
+            Self::default()
+        })
+    }
+
+    fn save(&self) -> anyhow::Result<()> {
+        let path = Self::path()?;
+        self.save_to(&path)
+    }
+
+    fn save_to(&self, path: &std::path::Path) -> anyhow::Result<()> {
+        let dir = path.parent().context("No configuration parent")?;
+        std::fs::create_dir_all(dir)?;
+        let mut file = tempfile::NamedTempFile::new_in(dir)?;
+        serde_json::to_writer(&mut file, self)?;
+        file.flush()?;
+        file.persist(path)?;
+        Ok(())
+    }
+
+    pub fn devices(&self) -> AudioDevices {
+        AudioDevices {
+            microphone: self.device.clone(),
+            microphone_gain_db: self.gain_db,
+            microphone_muted: self.muted,
+            ..AudioDevices::default()
+        }
+    }
+}
+
+struct InputWindow {
+    inventory: Option<AudioInventory>,
+    feedback: Option<String>,
+    peak: Option<f64>,
+    testing: bool,
+}
+
+pub fn open(cx: &mut App) {
+    if let Some(window) = cx
+        .windows()
+        .into_iter()
+        .find_map(|window| window.downcast::<InputWindow>())
+    {
+        let _ = window.update(cx, |_, window, _| window.activate_window());
+        return;
+    }
+    let dimensions = size(px(460.), px(380.));
+    let bounds = Bounds::centered(None, dimensions, cx);
+    if let Err(err) = cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            ..Default::default()
+        },
+        |window, cx| {
+            window.set_window_title("Snapctl Microphone");
+            cx.new(InputWindow::new)
+        },
+    ) {
+        eprintln!("Open microphone settings: {err:#}");
+    }
+}
+
+impl InputWindow {
+    fn new(cx: &mut Context<Self>) -> Self {
+        cx.spawn(async |view, cx| {
+            loop {
+                let worker = cx
+                    .background_executor()
+                    .spawn(async { AudioInventory::query() });
+                let result = worker.await;
+                let updated = view.update(cx, |panel, cx| {
+                    match result {
+                        Ok(inventory) => panel.inventory = Some(inventory),
+                        Err(error) => {
+                            panel.inventory = None;
+                            panel.feedback = Some(error.to_string());
+                        }
+                    }
+                    cx.notify();
+                });
+                if updated.is_err() {
+                    break;
+                }
+                cx.background_executor().timer(Duration::from_secs(2)).await;
+            }
+        })
+        .detach();
+        Self {
+            inventory: None,
+            feedback: None,
+            peak: None,
+            testing: false,
+        }
+    }
+
+    fn change(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Microphone)) {
+        let mut microphone = cx.global::<Microphone>().clone();
+        change(&mut microphone);
+        self.peak = None;
+        self.feedback = match microphone.save() {
+            Ok(()) => None,
+            Err(error) => Some(format!("Could not save settings. {error}")),
+        };
+        cx.set_global(microphone);
+        cx.notify();
+    }
+
+    fn test(&mut self, cx: &mut Context<Self>) {
+        if self.testing {
+            return;
+        }
+        let microphone = cx.global::<Microphone>().clone();
+        self.peak = None;
+        self.feedback = None;
+        self.testing = true;
+        let worker = cx.background_executor().spawn(async move {
+            let inventory = AudioInventory::query()?;
+            measure_audio(
+                inventory.microphone(microphone.device.as_deref())?,
+                microphone.gain_db,
+                microphone.muted,
+            )
+        });
+        cx.spawn(async move |view, cx| {
+            let result = worker.await;
+            let _ = view.update(cx, |panel, cx| {
+                panel.testing = false;
+                match result {
+                    Ok(peak) => panel.peak = Some(peak),
+                    Err(error) => panel.feedback = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+}
+
+impl Render for InputWindow {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let microphone = cx.global::<Microphone>().clone();
+        let mut devices = div()
+            .id("microphone-list")
+            .flex()
+            .flex_col()
+            .gap_2()
+            .flex_1()
+            .overflow_y_scroll()
+            .child(
+                button("default", "Follow default", microphone.device.is_none()).on_click(
+                    cx.listener(|panel, _, _, cx| panel.change(cx, |mic| mic.device = None)),
+                ),
+            );
+        if let Some(inventory) = &self.inventory {
+            for (index, device) in inventory.microphones.iter().enumerate() {
+                let name = device.name.clone();
+                let duplicate = inventory
+                    .microphones
+                    .iter()
+                    .filter(|other| other.description == device.description)
+                    .count()
+                    > 1;
+                let label = if duplicate {
+                    format!("{} · {}", device.description, name)
+                } else {
+                    device.description.clone()
+                };
+                devices = devices.child(
+                    button(
+                        ("device", index),
+                        label,
+                        microphone.device.as_ref() == Some(&name),
+                    )
+                    .on_click(cx.listener(move |panel, _, _, cx| {
+                        panel.change(cx, |mic| mic.device = Some(name.clone()))
+                    })),
+                );
+            }
+            if inventory.microphone(microphone.device.as_deref()).is_err() {
+                devices = devices.child(
+                    div()
+                        .text_color(rgb(0xe5b967))
+                        .child("Selected input unavailable"),
+                );
+            }
+        }
+        let peak = self.peak.unwrap_or(-60.);
+        let width = ((peak + 60.) / 60.).clamp(0., 1.) as f32 * 260.;
+        let clipping = peak >= -0.1;
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p_4()
+            .bg(rgb(0x101214))
+            .text_color(rgb(0xe8eaed))
+            .text_size(px(14.))
+            .child(devices)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(button("down", "−6 dB", false).on_click(cx.listener(
+                        |panel, _, _, cx| {
+                            panel.change(cx, |mic| mic.gain_db = (mic.gain_db - 6).max(-24));
+                        },
+                    )))
+                    .child(format!("Gain {:+} dB", microphone.gain_db))
+                    .child(
+                        button("up", "+6 dB", false).on_click(cx.listener(|panel, _, _, cx| {
+                            panel.change(cx, |mic| mic.gain_db = (mic.gain_db + 6).min(18));
+                        })),
+                    )
+                    .child(
+                        button(
+                            "muted",
+                            if microphone.muted { "Muted" } else { "Mute" },
+                            microphone.muted,
+                        )
+                        .on_click(cx.listener(|panel, _, _, cx| {
+                            panel.change(cx, |mic| mic.muted = !mic.muted)
+                        })),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        button(
+                            "test",
+                            if self.testing {
+                                "Testing…"
+                            } else {
+                                "Test input"
+                            },
+                            false,
+                        )
+                        .on_click(cx.listener(|panel, _, _, cx| panel.test(cx))),
+                    )
+                    .child(
+                        div()
+                            .w(px(260.))
+                            .h(px(8.))
+                            .rounded(px(3.))
+                            .bg(rgb(0x26292e))
+                            .child(
+                                div()
+                                    .w(px(width))
+                                    .h_full()
+                                    .rounded(px(3.))
+                                    .bg(rgb(if clipping { 0xe5484d } else { 0x3fa94f })),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .min_h(px(20.))
+                    .text_color(rgb(if clipping { 0xe5b967 } else { 0x9aa0a7 }))
+                    .child(self.feedback.clone().unwrap_or_else(|| match self.peak {
+                        Some(_) if clipping => "Clipping. Lower the input gain.".into(),
+                        Some(db) => format!("Peak {:.1} dBFS", db.max(-100.)),
+                        None => String::new(),
+                    })),
+            )
+    }
+}
+
+fn button(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
+    selected: bool,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .focusable()
+        .tab_stop(true)
+        .cursor_pointer()
+        .rounded(px(4.))
+        .px_3()
+        .py_2()
+        .bg(rgb(if selected { 0x301c20 } else { 0x1a1e22 }))
+        .hover(|style| style.bg(rgb(0x26292e)))
+        .focus_visible(|style| style.border_1().border_color(rgb(0xe8eaed)))
+        .child(label.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn persists_input_identity_gain_and_mute() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("microphone.json");
+        let first = Microphone {
+            device: Some("alsa_input.usb-test".into()),
+            gain_db: 6,
+            muted: true,
+        };
+        first.save_to(&path)?;
+        let loaded: Microphone = serde_json::from_slice(&std::fs::read(path)?)?;
+        let devices = loaded.devices();
+        assert_eq!(devices.microphone.as_deref(), Some("alsa_input.usb-test"));
+        assert_eq!(devices.microphone_gain_db, 6);
+        assert!(devices.microphone_muted);
+        Ok(())
+    }
+}

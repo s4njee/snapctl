@@ -12,11 +12,35 @@ fn main() -> Result<()> {
         audio: Audio::Off,
         force_copy: false,
     };
+    #[cfg(target_os = "linux")]
+    let mut devices = snapctl_capture::audio::AudioDevices::default();
     while let Some(flag) = args.next() {
         match flag.to_str() {
             Some("--copy") => req.force_copy = true,
             Some("--still") => req.seconds = None,
             Some("--display") => req.source = Source::Display,
+            Some("--mic") => req.audio = Audio::Microphone,
+            Some("--playback") => req.audio = Audio::System,
+            #[cfg(target_os = "linux")]
+            Some("--mic-device") => {
+                devices.microphone = Some(
+                    args.next()
+                        .context("microphone device name")?
+                        .into_string()
+                        .map_err(|_| anyhow::anyhow!("Microphone names must be UTF-8"))?,
+                );
+                req.audio = Audio::Microphone;
+            }
+            #[cfg(target_os = "linux")]
+            Some("--playback-device") => {
+                devices.playback = Some(
+                    args.next()
+                        .context("playback device name")?
+                        .into_string()
+                        .map_err(|_| anyhow::anyhow!("Playback names must be UTF-8"))?,
+                );
+                req.audio = Audio::System;
+            }
             Some("--seconds") => {
                 req.seconds = Some(args.next().context("duration")?.to_string_lossy().parse()?)
             }
@@ -40,5 +64,12 @@ fn main() -> Result<()> {
         "expected .{} output",
         req.extension()
     );
-    req.capture(output)
+    #[cfg(target_os = "linux")]
+    {
+        req.capture_linux(output, None, devices)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        req.capture(output)
+    }
 }

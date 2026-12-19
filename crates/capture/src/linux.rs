@@ -1,4 +1,7 @@
-use crate::{Audio, Request, Source};
+use crate::{
+    Audio, Request, Source,
+    audio::{AudioDevices, AudioInventory, gain_multiplier},
+};
 use anyhow::{Context, Result, bail, ensure};
 use ashpd::desktop::{
     PersistMode, ResponseError,
@@ -28,8 +31,14 @@ impl PreviousSource {
     }
 }
 
-pub fn capture(request: Request, path: &Path, previous: Option<&mut PreviousSource>) -> Result<()> {
+pub fn capture(
+    request: Request,
+    path: &Path,
+    previous: Option<&mut PreviousSource>,
+    devices: AudioDevices,
+) -> Result<()> {
     gst::init()?;
+    let audio = Input::resolve(request, devices)?;
     if let Source::XWindow(id) = request.source {
         ensure!(id != 0, "expected a specific X11 window");
         return run(
@@ -39,15 +48,17 @@ pub fn capture(request: Request, path: &Path, previous: Option<&mut PreviousSour
                 "ximagesrc xid={id} show-pointer=false use-damage=false name=source ! video/x-raw,framerate=30/1"
             ),
             &AtomicBool::new(false),
+            &audio,
         );
     }
-    future::block_on(portal_capture(request, path, previous))
+    future::block_on(portal_capture(request, path, previous, audio))
 }
 
 async fn portal_capture(
     request: Request,
     path: &Path,
     mut previous: Option<&mut PreviousSource>,
+    audio: Input,
 ) -> Result<()> {
     let portal = Screencast::new()
         .await
@@ -128,7 +139,7 @@ async fn portal_capture(
                     "pipewiresrc name=source fd={} path={node} keepalive-time=250",
                     remote.as_raw_fd()
                 );
-                run(request, &path, &source, &worker_revoked)
+                run(request, &path, &source, &worker_revoked, &audio)
             });
             future::race(capture, async move {
                 if closed.next().await.is_some() {
@@ -179,7 +190,35 @@ impl Drop for Pipeline {
     }
 }
 
-fn run(req: Request, path: &Path, source: &str, revoked: &AtomicBool) -> Result<()> {
+#[derive(Default)]
+struct Input {
+    device: Option<String>,
+    gain_db: i32,
+    muted: bool,
+}
+
+impl Input {
+    fn resolve(request: Request, devices: AudioDevices) -> Result<Self> {
+        if request.seconds.is_none() || request.audio == Audio::Off {
+            return Ok(Self::default());
+        }
+        let audio = AudioInventory::query()?;
+        match request.audio {
+            Audio::Off => Ok(Self::default()),
+            Audio::Microphone => Ok(Self {
+                device: Some(audio.microphone(devices.microphone.as_deref())?.to_owned()),
+                gain_db: devices.microphone_gain_db,
+                muted: devices.microphone_muted,
+            }),
+            Audio::System => Ok(Self {
+                device: Some(audio.monitor(devices.playback.as_deref())?.to_owned()),
+                ..Self::default()
+            }),
+        }
+    }
+}
+
+fn run(req: Request, path: &Path, source: &str, revoked: &AtomicBool, audio: &Input) -> Result<()> {
     let region = req.source == Source::CenterRegion;
     let mut description = format!(
         "{source} ! queue max-size-buffers=4 max-size-bytes=0 max-size-time=0 leaky=downstream ! "
@@ -199,8 +238,8 @@ fn run(req: Request, path: &Path, source: &str, revoked: &AtomicBool) -> Result<
             )
         };
         description.push_str(&format!("{convert} ! {name} name=encoder bitrate=6000 ! h264parse ! queue ! matroskamux name=mux ! filesink name=file"));
-        if req.audio != Audio::Off {
-            description.push_str(" pulsesrc name=audio ! queue ! audioconvert ! audioresample ! audio/x-raw,rate=48000 ! opusenc ! queue ! mux.");
+        if audio.device.is_some() {
+            description.push_str(" pulsesrc name=audio ! queue ! audioconvert ! audioresample ! audio/x-raw,rate=48000 ! volume name=gain ! opusenc ! queue ! mux.");
         }
     } else {
         description.push_str("videoconvert ! pngenc snapshot=true ! filesink name=file");
@@ -220,14 +259,10 @@ fn run(req: Request, path: &Path, source: &str, revoked: &AtomicBool) -> Result<
         path.to_str()
             .context("GStreamer needs a UTF-8 destination")?,
     );
-    if req.seconds.is_some() && req.audio == Audio::System {
-        let sink = std::process::Command::new("pactl")
-            .arg("get-default-sink")
-            .output()?;
-        ensure!(sink.status.success(), "No default playback device");
-        let sink = std::str::from_utf8(&sink.stdout)?.trim();
-        ensure!(!sink.is_empty(), "Missing playback device name");
-        element("audio")?.set_property("device", format!("{sink}.monitor"));
+    if let Some(device) = &audio.device {
+        element("audio")?.set_property("device", device);
+        element("gain")?.set_property("volume", gain_multiplier(audio.gain_db));
+        element("gain")?.set_property("mute", audio.muted);
     }
     if region {
         let crop = element("crop")?;
@@ -389,6 +424,7 @@ mod tests {
             &path,
             "videotestsrc name=source num-buffers=1 ! video/x-raw,width=320,height=180",
             &AtomicBool::new(false),
+            &Input::default(),
         )?;
         let png = std::fs::read(path)?;
         assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
@@ -411,7 +447,7 @@ mod tests {
             audio: Audio::Off,
             force_copy: false,
         }
-        .capture_linux(&path, Some(&mut previous))?;
+        .capture_linux(&path, Some(&mut previous), AudioDevices::default())?;
         assert!(std::fs::read(path)?.starts_with(b"\x89PNG\r\n\x1a\n"));
         Ok(())
     }

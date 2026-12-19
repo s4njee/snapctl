@@ -22,13 +22,26 @@ enum Control {
     Silent,
     Mic,
     System,
+    #[cfg(target_os = "linux")]
+    Input,
     Start,
 }
 
 use Control::*;
 
-const CONTROLS: [Control; 10] = [
-    Screenshot, Record, Hide, Display, Window, Region, Silent, Mic, System, Start,
+const CONTROLS: &[Control] = &[
+    Screenshot,
+    Record,
+    Hide,
+    Display,
+    Window,
+    Region,
+    Silent,
+    Mic,
+    System,
+    #[cfg(target_os = "linux")]
+    Input,
+    Start,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,6 +86,8 @@ impl Choices {
             Silent => self.audio = Audio::Off,
             Mic => self.audio = Audio::Microphone,
             System => self.audio = Audio::System,
+            #[cfg(target_os = "linux")]
+            Input => (),
             Hide | Start => (),
         }
     }
@@ -115,6 +130,11 @@ impl CaptureBar {
         if self.busy {
             return;
         }
+        #[cfg(target_os = "linux")]
+        if button == Input {
+            cx.defer(crate::microphone::open);
+            return;
+        }
         self.message = None;
         if button == Start {
             self.previous = self.choices;
@@ -129,7 +149,15 @@ impl CaptureBar {
                 }
                 .into(),
             );
-            let worker = cx.background_executor().spawn(async move { save(req) });
+            #[cfg(target_os = "linux")]
+            let devices = cx.global::<crate::microphone::Microphone>().devices();
+            let worker = cx.background_executor().spawn(async move {
+                save(
+                    req,
+                    #[cfg(target_os = "linux")]
+                    devices,
+                )
+            });
             cx.spawn(async move |this, cx| {
                 let result = worker.await;
                 let _ = this.update(cx, |bar, cx| {
@@ -196,6 +224,8 @@ impl CaptureBar {
             Silent => ("Off", None, req.audio == Audio::Off),
             Mic => ("Mic", None, req.audio == Audio::Microphone),
             System => ("System", None, req.audio == Audio::System),
+            #[cfg(target_os = "linux")]
+            Input => ("Input", None, false),
             Hide => ("Hide", None, false),
             Start if self.busy => ("In progress…", None, false),
             Start if self.choices.recording => ("Record 60 s", None, false),
@@ -311,7 +341,14 @@ impl Render for CaptureBar {
                                     .text_color(rgb(MUTED))
                                     .when(self.choices.recording, |s| {
                                         s.child("Audio").children(
-                                            [Silent, Mic, System].map(|btn| self.button(btn, cx)),
+                                            [
+                                                Silent,
+                                                Mic,
+                                                System,
+                                                #[cfg(target_os = "linux")]
+                                                Input,
+                                            ]
+                                            .map(|btn| self.button(btn, cx)),
                                         )
                                     })
                                     .when(!self.choices.recording, |s| {
@@ -333,7 +370,10 @@ impl Render for CaptureBar {
     }
 }
 
-fn save(request: Request) -> anyhow::Result<PathBuf> {
+fn save(
+    request: Request,
+    #[cfg(target_os = "linux")] devices: snapctl_capture::audio::AudioDevices,
+) -> anyhow::Result<PathBuf> {
     let folder = std::env::var_os("SNAPCTL_OUTPUT")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("captures"));
@@ -342,6 +382,9 @@ fn save(request: Request) -> anyhow::Result<PathBuf> {
         .duration_since(SystemTime::UNIX_EPOCH)?
         .as_millis();
     let path = folder.join(format!("Snapctl-{timestamp}.{}", request.extension()));
+    #[cfg(target_os = "linux")]
+    request.capture_linux(&path, None, devices)?;
+    #[cfg(not(target_os = "linux"))]
     request.capture(&path)?;
     Ok(path)
 }
