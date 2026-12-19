@@ -151,7 +151,9 @@ fn dispatch(app: &mut App, command: Command) {
     match command {
         Command::Open => show(app),
         Command::Screenshot | Command::Record => {
-            show(app);
+            if bar(app).is_none() {
+                show(app);
+            }
             if let Some(window) = bar(app) {
                 let recording = matches!(command, Command::Record);
                 let _ = window.update(app, |view, window, cx| {

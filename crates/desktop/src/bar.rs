@@ -19,6 +19,12 @@ const BORDER: u32 = 0x26292e;
 #[cfg(target_os = "linux")]
 const DELAYS: [u64; 4] = [0, 3, 5, 10];
 
+enum FinishedCapture {
+    File(String),
+    #[cfg(target_os = "linux")]
+    Screenshot(screenshot::Delivery),
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Control {
     Screenshot,
@@ -399,14 +405,16 @@ impl CaptureBar {
             );
             #[cfg(target_os = "linux")]
             let control = {
+                cx.defer(crate::screenshot_preview::close);
                 let control =
                     SessionControl::new(std::time::Duration::from_secs(DELAYS[self.delay_index]));
                 self.control = Some(control.clone());
                 let monitored = control.clone();
                 if req.source != Source::Window
-                    && cx
-                        .try_global::<crate::tray::TrayState>()
-                        .is_some_and(|state| state.0)
+                    && (req.seconds.is_none()
+                        || cx
+                            .try_global::<crate::tray::TrayState>()
+                            .is_some_and(|state| state.0))
                 {
                     window.minimize_window();
                 }
@@ -508,19 +516,19 @@ impl CaptureBar {
                 #[cfg(target_os = "linux")]
                 if req.seconds.is_none() {
                     return screenshot::capture(req, options, &screenshot_settings, &clipboard)
-                        .map(screenshot::Delivery::message);
+                        .map(FinishedCapture::Screenshot);
                 }
                 let (path, outcome) = save(
                     req,
                     #[cfg(target_os = "linux")]
                     options,
                 )?;
-                Ok::<_, anyhow::Error>(match outcome {
+                Ok::<_, anyhow::Error>(FinishedCapture::File(match outcome {
                     CaptureOutcome::SourceEnded => {
                         format!("Source closed. Saved to {}", path.display())
                     }
                     CaptureOutcome::Complete => format!("Saved to {}", path.display()),
-                })
+                }))
             });
             cx.spawn(async move |this, cx| {
                 let result = worker.await;
@@ -536,12 +544,27 @@ impl CaptureBar {
                                 .map_or_else(|error| error.is::<CaptureCancelled>(), |_| true)
                         {
                             cx.quit();
+                            return;
                         }
                     }
                     bar.message = Some(match result {
-                        Ok(message) => message,
+                        Ok(FinishedCapture::File(message)) => message,
+                        #[cfg(target_os = "linux")]
+                        Ok(FinishedCapture::Screenshot(delivery)) => {
+                            let message = delivery.message();
+                            cx.defer(move |cx| {
+                                if let Err(error) = crate::screenshot_preview::open(delivery, cx) {
+                                    eprintln!("Open screenshot preview. {error:#}");
+                                }
+                            });
+                            message
+                        }
                         Err(err) => {
                             eprintln!("{err:#}");
+                            #[cfg(target_os = "linux")]
+                            if req.seconds.is_none() && req.source != Source::Window {
+                                cx.defer(crate::show);
+                            }
                             format!("{err}")
                         }
                     });

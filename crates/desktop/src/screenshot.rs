@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use snapctl_capture::{LinuxOptions, Request};
 use std::{
     io::Write,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::SystemTime,
 };
@@ -32,6 +32,24 @@ pub enum Format {
 }
 
 impl Format {
+    pub fn for_path(self, path: &mut PathBuf) -> Result<Self> {
+        Ok(
+            match path.extension().and_then(|extension| extension.to_str()) {
+                None => {
+                    path.set_extension(self.extension());
+                    self
+                }
+                Some(extension) => match extension.to_ascii_lowercase().as_str() {
+                    "png" => Self::Png,
+                    "jpg" | "jpeg" => Self::Jpeg,
+                    "webp" => Self::WebP,
+                    "avif" => Self::Avif,
+                    _ => anyhow::bail!("Choose a PNG, JPEG, WebP or AVIF extension"),
+                },
+            },
+        )
+    }
+
     pub fn next(self) -> Self {
         match self {
             Self::Png => Self::Jpeg,
@@ -159,10 +177,14 @@ impl Global for ImageClipboard {}
 impl ImageClipboard {
     pub fn copy(&self, png: &[u8]) -> Result<()> {
         let pixels = image::load_from_memory_with_format(png, ImageFormat::Png)?.into_rgba8();
+        self.copy_pixels(&pixels)
+    }
+
+    fn copy_pixels(&self, pixels: &image::RgbaImage) -> Result<()> {
         let data = arboard::ImageData {
             width: pixels.width() as usize,
             height: pixels.height() as usize,
-            bytes: pixels.into_raw().into(),
+            bytes: pixels.as_raw().as_slice().into(),
         };
         // Keep the native clipboard owner alive after publishing the image.
         let mut current = self
@@ -183,17 +205,25 @@ impl ImageClipboard {
 }
 
 pub struct Delivery {
+    pub png: Arc<[u8]>,
+    pub thumbnail: Arc<gpui::RenderImage>,
+    pub dimensions: (u32, u32),
+    pub settings: Settings,
     copied: Option<Result<()>>,
     saved: Option<Result<PathBuf>>,
 }
 
 impl Delivery {
-    pub fn message(self) -> String {
-        let copy = self.copied.map(|result| match result {
+    pub fn saved_path(&self) -> Option<PathBuf> {
+        self.saved.as_ref()?.as_ref().ok().cloned()
+    }
+
+    pub fn message(&self) -> String {
+        let copy = self.copied.as_ref().map(|result| match result {
             Ok(()) => "Copied PNG".to_string(),
             Err(error) => format!("Could not copy PNG. {error}"),
         });
-        let save = self.saved.map(|result| match result {
+        let save = self.saved.as_ref().map(|result| match result {
             Ok(path) => format!("Saved to {}", path.display()),
             Err(error) => format!("Could not save screenshot. {error}"),
         });
@@ -215,10 +245,49 @@ pub fn capture(
     let path = scratch.path().join("screenshot.png");
     request.capture_linux(&path, options)?;
     let png = std::fs::read(path).context("Read captured PNG")?;
+    let pixels = image::load_from_memory_with_format(&png, ImageFormat::Png)?.into_rgba8();
+    let dimensions = pixels.dimensions();
+    let copied =
+        (settings.destination != Destination::Save).then(|| clipboard.copy_pixels(&pixels));
+    let mut preview = if pixels.width() > 1280 || pixels.height() > 1280 {
+        image::DynamicImage::ImageRgba8(pixels)
+            .thumbnail(1280, 1280)
+            .into_rgba8()
+    } else {
+        pixels
+    };
+    for pixel in preview.pixels_mut() {
+        pixel.0.swap(0, 2);
+    }
+    let thumbnail = Arc::new(gpui::RenderImage::new([image::Frame::new(preview)]));
     Ok(Delivery {
-        copied: (settings.destination != Destination::Save).then(|| clipboard.copy(&png)),
+        copied,
         saved: (settings.destination != Destination::Copy).then(|| save(&png, settings)),
+        png: png.into(),
+        thumbnail,
+        dimensions,
+        settings: settings.clone(),
     })
+}
+
+pub fn save_as(png: &[u8], mut path: PathBuf, format: Format) -> Result<PathBuf> {
+    let chosen_extension = path.extension().is_some();
+    let format = format.for_path(&mut path)?;
+    let file = encode_to(png, &path, format)?;
+    if chosen_extension {
+        file.persist(&path)?;
+    } else {
+        file.persist_noclobber(&path)?;
+    }
+    Ok(path)
+}
+
+fn encode_to(png: &[u8], path: &Path, format: Format) -> Result<tempfile::NamedTempFile> {
+    let folder = path.parent().context("No screenshot destination folder")?;
+    let mut file = tempfile::NamedTempFile::new_in(folder)?;
+    format.write(png, &mut file)?;
+    file.flush()?;
+    Ok(file)
 }
 
 fn save(png: &[u8], settings: &Settings) -> Result<PathBuf> {
@@ -231,10 +300,7 @@ fn save(png: &[u8], settings: &Settings) -> Result<PathBuf> {
         "Snapctl-{timestamp}.{}",
         settings.format.extension()
     ));
-    let mut file = tempfile::NamedTempFile::new_in(&folder)?;
-    settings.format.write(png, &mut file)?;
-    file.flush()?;
-    file.persist_noclobber(&path)?;
+    encode_to(png, &path, settings.format)?.persist_noclobber(&path)?;
     Ok(path)
 }
 

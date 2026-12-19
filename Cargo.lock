@@ -5259,6 +5259,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "arboard",
+ "ashpd",
  "async-channel",
  "gpui-pre",
  "gpui-pre-platform",
