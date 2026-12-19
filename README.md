@@ -49,9 +49,19 @@ scripts/linux-window-probe.sh copied.mkv --copy --seconds 4
 
 ```sh
 cargo run --locked -p snapctl-capture --example probe -- window.mov
-cargo run --locked -p snapctl-capture --example probe -- test.mov --fixture
-cargo run --locked -p snapctl-capture --example probe -- copied.mov --fixture --copy --seconds 4
-ffprobe -v error -count_frames -show_entries stream=codec_name,duration,nb_read_frames test.mov
+scripts/macos-window-probe.sh test.mov
+scripts/macos-window-probe.sh copied.mov --copy --seconds 4
 ```
+
+To test over SSH, use a checkout on the Mac and connect as the user logged into its desktop. From that checkout, start the fixture with the command below. It keeps the Mac awake for the recording, writes to a private local directory, and continues after SSH closes.
+
+```sh
+probe_dir=$(mktemp -d "$PWD/captures-m0.XXXXXX")
+nohup scripts/macos-window-probe.sh "$probe_dir/test.mov" \
+  </dev/null >"$probe_dir/probe.log" 2>&1 &
+printf '%s\n' "$probe_dir"
+```
+
+On reconnect, read `probe.log` in the printed directory for encoder and decoded-frame diagnostics. The clip stays on the Mac.
 
 The Linux probe prefers the RX 9070 XT among VA H.264 factories. On macOS the writer requires a hardware VideoToolbox encoder. A missing hardware path is an error. The direct path counts explicit application copies only. It cannot measure transfers inside the driver or compositor. The copy test forces a deep copy before encoding. Drops count frames lost within the recorder after the source delivers them. Static desktop content may have very few source frames.

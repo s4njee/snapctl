@@ -24,7 +24,7 @@ Start the Mac experiments during M0 so Linux-specific assumptions do not become 
 | Target | What is known | What still needs proof |
 |---|---|---|
 | CachyOS, RX 9070 XT | Mesa 26.3.1, FFmpeg n9.1 and VA-API successfully encoded synthetic frames on the discrete GPU. The Radeon 610M is also present. | Actual compositor buffers, cross-GPU transfers, live audio, sustained frame rate and power use. |
-| M1 MacBook Pro on local Wi-Fi | M1 Max, macOS 26.6.2, Xcode 27.3. Native GPUI lifecycle smoke test passed over SSH. | Verify live capture, hardware encoding and thermal behavior on battery and mains. |
+| M1 MacBook Pro on local Wi-Fi | M1 Max, macOS 26.6.2, Xcode 27.3. The native GPUI smoke test and hardware-encoded window probe passed over SSH. | Verify the system picker, live audio and thermal behavior on battery and mains. |
 | Windows | Future target. | Identify a test PC, establish a supported OS floor and benchmark its graphics driver. |
 
 On this Linux host, the 9070 XT currently resolves to `/dev/dri/by-path/pci-0000:03:00.0-render` and the 610M to `pci-0000:17:00.0-render`. Discover these at runtime. Never assume that the first render node is the intended encoder.
@@ -43,6 +43,8 @@ The [reproducible window probes](README.md#hardware-window-probe) produced the f
 | M1 Max clock window | ScreenCaptureKit and hardware-required VideoToolbox via AVAssetWriter | BGRA 960×604 | 60.000 s, 1,758 frames | 118 frames, 118 explicit copies |
 
 M0 uses GStreamer for Linux capture and FFmpeg for independent verification and fixtures. The macOS adapter is a Swift helper built by Cargo. The tests cover moving windows at a nominal 30 fps. Portal consent, user-selected sources, live audio, sustained 4K60 and driver-internal copy counts remain unverified.
+
+The [Mac SSH workflow](README.md#hardware-window-probe) starts a fixture in the logged-in desktop session and keeps the clip on the Mac. With the recorder and its helper denied IP networking and the launch SSH connection closed, the M1 Max produced a 60.000 s hardware H.264 clip with 1,762 decoded frames and zero internal drops. The Mac stayed connected to Wi-Fi during this test.
 
 ## Product and design
 
@@ -133,7 +135,7 @@ Use the current local `xcalibur` working tree as the visual reference. The live 
 
 ### E09 · Apple Silicon and menu bar — M0 and M2
 
-- [ ] **E09.1** As a developer, I can build and test on the M1 over the local Wi-Fi using an authorized Git or SSH connection. Keep test recordings on the Mac, transfer only fixtures and diagnostic summaries by default, and run interactive tests in the logged-in desktop session. Disconnecting Wi-Fi must not interrupt capture.
+- [x] **E09.1** As a developer, I can build and test on the M1 over the local Wi-Fi using an authorized Git or SSH connection. Keep test recordings on the Mac, transfer only fixtures and diagnostic summaries by default, and run interactive tests in the logged-in desktop session. Disconnecting Wi-Fi must not interrupt capture.
 - [ ] **E09.2** As a Mac user, I can start from an NSStatusItem, grant screen and microphone access independently, and capture via [ScreenCaptureKit](https://developer.apple.com/documentation/screencapturekit/capturing-screen-content-in-macos). Test a Retina display, an external monitor, Spaces, app exclusion, denied access and relaunch.
 - [ ] **E09.3** As a Mac user, I can select a Core Audio input and independently include supported system audio. Feed compatible pixel buffers to VideoToolbox, verify [actual hardware use](https://developer.apple.com/documentation/videotoolbox/kvtcompressionpropertykey_usinghardwareacceleratedvideoencoder) for H.264 and HEVC, and offer offline software AV1 when hardware encoding is unavailable.
 
