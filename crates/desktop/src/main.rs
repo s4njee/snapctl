@@ -1,4 +1,5 @@
 mod bar;
+mod icons;
 
 use bar::CaptureBar;
 use gpui::{App, Bounds, QuitMode, WindowBounds, WindowOptions, prelude::*, px, size};
@@ -9,7 +10,7 @@ fn show(cx: &mut App) {
         bar.update(cx, |_, window, _| window.activate_window())
             .unwrap();
     } else {
-        let dimensions = size(px(560.), px(164.));
+        let dimensions = size(px(536.), px(244.));
         let bounds = Bounds::centered(None, dimensions, cx);
         cx.open_window(
             WindowOptions {
@@ -20,7 +21,7 @@ fn show(cx: &mut App) {
             },
             |window, cx| {
                 window.set_window_title("Snapctl");
-                cx.new(|_| CaptureBar)
+                cx.new(|cx| CaptureBar::new(window, cx))
             },
         )
         .expect("open capture bar");
@@ -41,7 +42,7 @@ fn main() {
         show(cx);
         if smoke {
             cx.spawn(async move |cx| {
-                for step in 0..3 {
+                for step in 0..5 {
                     cx.background_executor()
                         .timer(Duration::from_millis(650))
                         .await;
@@ -54,6 +55,11 @@ fn main() {
                             show(cx);
                             show(cx);
                         }
+                        2 | 3 => cx.windows()[0]
+                            .update(cx, |_, window, cx| {
+                                bar::smoke_controls(step == 3, window, cx);
+                            })
+                            .unwrap(),
                         _ => {
                             assert_eq!(cx.windows().len(), 1);
                             println!("Snapctl lifecycle passed (pid {})", std::process::id());

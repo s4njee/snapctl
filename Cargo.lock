@@ -5165,6 +5165,7 @@ dependencies = [
  "anyhow",
  "gpui-pre",
  "gpui-pre-platform",
+ "snapctl-capture",
 ]
 
 [[package]]

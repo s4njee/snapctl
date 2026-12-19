@@ -33,6 +33,8 @@ On this Linux host, the 9070 XT currently resolves to `/dev/dri/by-path/pci-0000
 
 ### M0 window capture results
 
+**Exit test passed on the two development machines.** The GPUI smoke test opens and reopens the bar and exercises keyboard navigation, mode and audio selection, and cancellation. The [headless replay workflow](.github/workflows/replay.yml) checks timing and truncation. Interactive capture currently uses a fixed one-minute duration and a fixed central crop for Region. Device selection, freeform cropping and session controls are M1 work.
+
 The [reproducible window probes](README.md#hardware-window-probe) produced the following H.264 files. FFprobe decoded the frame counts below. One sampled frame per second yielded 60 distinct images on each direct run. Both recorders reported zero internal drops. The four-second copy runs exercised a separate buffer per submitted frame.
 
 | Source | Path | Input | Direct result | Forced copy |
@@ -87,7 +89,7 @@ Use the current local `xcalibur` working tree as the visual reference. The live 
 
 ### E02 · GPUI controls and appearance — M0–M1
 
-- [ ] **E02.1** As a user, I can switch capture mode, source and audio from the compact bar. Keyboard focus follows the visual order, Escape cancels selection and Enter confirms the displayed action.
+- [x] **E02.1** As a user, I can switch capture mode, source and audio from the compact bar. Keyboard focus follows the visual order, Escape cancels selection and Enter confirms the displayed action.
 - [ ] **E02.2** As a user, I can change accent and tint separately and see all open windows update immediately. Persist choices across restarts, support reset, and compare each swatch and tint against the reference with automated RGB tests.
 - [ ] **E02.3** As a low-vision user, I can follow system appearance, choose light, dark or high contrast, enlarge controls and reduce motion. Test keyboard-only operation, accessible names and visible focus. Distinguish idle, recording, paused and error by icon and text even with a red accent.
 
