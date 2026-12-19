@@ -23,6 +23,8 @@ enum Control {
     Mic,
     System,
     #[cfg(target_os = "linux")]
+    Both,
+    #[cfg(target_os = "linux")]
     Input,
     Start,
 }
@@ -39,6 +41,8 @@ const CONTROLS: &[Control] = &[
     Silent,
     Mic,
     System,
+    #[cfg(target_os = "linux")]
+    Both,
     #[cfg(target_os = "linux")]
     Input,
     Start,
@@ -87,6 +91,8 @@ impl Choices {
             Mic => self.audio = Audio::Microphone,
             System => self.audio = Audio::System,
             #[cfg(target_os = "linux")]
+            Both => self.audio = Audio::Both,
+            #[cfg(target_os = "linux")]
             Input => (),
             Hide | Start => (),
         }
@@ -132,7 +138,7 @@ impl CaptureBar {
         }
         #[cfg(target_os = "linux")]
         if button == Input {
-            cx.defer(crate::microphone::open);
+            cx.defer(crate::audio_settings::open);
             return;
         }
         self.message = None;
@@ -143,14 +149,22 @@ impl CaptureBar {
             window.focus(&self.root, cx);
             self.message = Some(
                 if req.seconds.is_some() {
-                    "Choose a source to record for 60 seconds. Esc cancels the picker."
+                    match req.audio {
+                        Audio::Off => "Record 60 seconds · audio off",
+                        Audio::Microphone => "Record 60 seconds · microphone",
+                        Audio::System => "Record 60 seconds · system audio",
+                        #[cfg(target_os = "linux")]
+                        Audio::Both => "Record 60 seconds · microphone and system audio",
+                    }
                 } else {
                     "Choose a source in the system picker. Esc cancels."
                 }
                 .into(),
             );
             #[cfg(target_os = "linux")]
-            let devices = cx.global::<crate::microphone::Microphone>().devices();
+            let devices = cx
+                .global::<crate::audio_settings::AudioSettings>()
+                .devices();
             let worker = cx.background_executor().spawn(async move {
                 save(
                     req,
@@ -225,7 +239,9 @@ impl CaptureBar {
             Mic => ("Mic", None, req.audio == Audio::Microphone),
             System => ("System", None, req.audio == Audio::System),
             #[cfg(target_os = "linux")]
-            Input => ("Input", None, false),
+            Both => ("Both", None, req.audio == Audio::Both),
+            #[cfg(target_os = "linux")]
+            Input => ("Devices", None, false),
             Hide => ("Hide", None, false),
             Start if self.busy => ("In progress…", None, false),
             Start if self.choices.recording => ("Record 60 s", None, false),
@@ -345,6 +361,8 @@ impl Render for CaptureBar {
                                                 Silent,
                                                 Mic,
                                                 System,
+                                                #[cfg(target_os = "linux")]
+                                                Both,
                                                 #[cfg(target_os = "linux")]
                                                 Input,
                                             ]

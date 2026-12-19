@@ -26,6 +26,8 @@ pub enum Audio {
     Off,
     Microphone,
     System,
+    #[cfg(target_os = "linux")]
+    Both,
 }
 
 #[derive(Clone, Copy, Debug)]

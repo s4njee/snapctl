@@ -50,7 +50,7 @@ The [Mac SSH workflow](README.md#hardware-window-probe) starts a fixture in the 
 
 KDE Plasma Wayland approved a generated test window through the ScreenCast portal. The RX 9070 XT encoded 178 frames in 6.003 seconds using VA-API H.264 with DMA-BUF input. The same picker produced a 520×320 PNG. Cancelling produced no file, a stale restore token prompted for a fresh selection, and closing the window released the stream so the picker could be reopened. Window-specific tests used only the generated pattern.
 
-Linux live audio used a temporary PipeWire microphone-class source and a separate playback monitor. FFmpeg decoded the 440 Hz microphone tone and 880 Hz playback tone in separate recordings, with the other tone below 0.01% of the selected tone's amplitude. The input test measured −17.5 dBFS, verified a 6 dB gain change, and confirmed silence when muted. A missing default microphone returned an error without falling back to monitor audio. No physical microphone was available.
+Linux live audio used a temporary PipeWire microphone-class source and a separate playback monitor. FFmpeg decoded the 440 Hz microphone tone and 880 Hz playback tone in separate recordings, with the other tone below 0.01% of the selected tone's amplitude. The input test measured −17.5 dBFS, verified a 6 dB gain change, and confirmed silence when muted. A missing default microphone returned an error without falling back to monitor audio. No physical microphone was available. With Both selected, the five-second Opus track contained both tones. With Off selected, FFprobe reported no audio track.
 
 ## Product and design
 
@@ -130,7 +130,7 @@ Use the current local `xcalibur` working tree as the visual reference. The live 
 ### E07 · Microphone and system sound — M1
 
 - [x] **E07.1** As a narrator, I can choose Off, Follow default or a named input from a live device list. Display a test meter, gain, mute and clipping warning. Restore a named device by persistent identity and distinguish two identical model names.
-- [ ] **E07.2** As a user, I can record silence, mic only, system audio only or both. Select the playback source separately, preview levels and exclude app sounds where possible. Start with both sources off and show active audio sources throughout recording.
+- [x] **E07.2** As a user, I can record silence, mic only, system audio only or both. Select the playback source separately, preview levels and exclude app sounds where possible. Start with both sources off and show active audio sources throughout recording.
 - [ ] **E07.3** As an editor, I can save a mix or separate tracks in supported containers. Verify channel mapping, track labels and sync after repeated pauses. A disconnected pinned mic produces a warning and silence until I reconnect or choose another input.
 
 ### E08 · Reliable files and local history — M1 and M3

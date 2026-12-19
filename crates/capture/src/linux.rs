@@ -38,7 +38,7 @@ pub fn capture(
     devices: AudioDevices,
 ) -> Result<()> {
     gst::init()?;
-    let audio = Input::resolve(request, devices)?;
+    let audio = Inputs::resolve(request, devices)?;
     if let Source::XWindow(id) = request.source {
         ensure!(id != 0, "expected a specific X11 window");
         return run(
@@ -58,7 +58,7 @@ async fn portal_capture(
     request: Request,
     path: &Path,
     mut previous: Option<&mut PreviousSource>,
-    audio: Input,
+    audio: Inputs,
 ) -> Result<()> {
     let portal = Screencast::new()
         .await
@@ -191,34 +191,75 @@ impl Drop for Pipeline {
 }
 
 #[derive(Default)]
-struct Input {
-    device: Option<String>,
+struct Inputs {
+    microphone: Option<String>,
+    playback: Option<String>,
     gain_db: i32,
     muted: bool,
 }
 
-impl Input {
+impl Inputs {
     fn resolve(request: Request, devices: AudioDevices) -> Result<Self> {
         if request.seconds.is_none() || request.audio == Audio::Off {
             return Ok(Self::default());
         }
         let audio = AudioInventory::query()?;
-        match request.audio {
-            Audio::Off => Ok(Self::default()),
-            Audio::Microphone => Ok(Self {
-                device: Some(audio.microphone(devices.microphone.as_deref())?.to_owned()),
-                gain_db: devices.microphone_gain_db,
-                muted: devices.microphone_muted,
-            }),
-            Audio::System => Ok(Self {
-                device: Some(audio.monitor(devices.playback.as_deref())?.to_owned()),
-                ..Self::default()
-            }),
+        let microphone = matches!(request.audio, Audio::Microphone | Audio::Both)
+            .then(|| {
+                audio
+                    .microphone(devices.microphone.as_deref())
+                    .map(str::to_owned)
+            })
+            .transpose()?;
+        let playback = matches!(request.audio, Audio::System | Audio::Both)
+            .then(|| {
+                audio
+                    .monitor(devices.playback.as_deref())
+                    .map(str::to_owned)
+            })
+            .transpose()?;
+        Ok(Self {
+            microphone,
+            playback,
+            gain_db: devices.microphone_gain_db,
+            muted: devices.microphone_muted,
+        })
+    }
+
+    fn recording_chain(&self, description: &mut String) {
+        let mic = " pulsesrc name=microphone ! queue ! audioconvert ! audioresample ! audio/x-raw,rate=48000 ! volume name=mic_gain !";
+        let playback = " pulsesrc name=playback ! queue ! audioconvert ! audioresample ! audio/x-raw,rate=48000 ! volume name=playback_gain !";
+        let encode = " audioconvert ! opusenc ! queue ! mux.";
+        match (&self.microphone, &self.playback) {
+            (Some(_), Some(_)) => {
+                description.push_str(" audiomixer name=audio_mix start-time-selection=first !");
+                description.push_str(encode);
+                for input in [mic, playback] {
+                    description.push_str(input);
+                    description
+                        .push_str(" audio/x-raw,format=F32LE,rate=48000,channels=2 ! audio_mix.");
+                }
+            }
+            (Some(_), None) => {
+                description.push_str(mic);
+                description.push_str(encode);
+            }
+            (None, Some(_)) => {
+                description.push_str(playback);
+                description.push_str(encode);
+            }
+            (None, None) => {}
         }
     }
 }
 
-fn run(req: Request, path: &Path, source: &str, revoked: &AtomicBool, audio: &Input) -> Result<()> {
+fn run(
+    req: Request,
+    path: &Path,
+    source: &str,
+    revoked: &AtomicBool,
+    audio: &Inputs,
+) -> Result<()> {
     let region = req.source == Source::CenterRegion;
     let mut description = format!(
         "{source} ! queue max-size-buffers=4 max-size-bytes=0 max-size-time=0 leaky=downstream ! "
@@ -238,9 +279,7 @@ fn run(req: Request, path: &Path, source: &str, revoked: &AtomicBool, audio: &In
             )
         };
         description.push_str(&format!("{convert} ! {name} name=encoder bitrate=6000 ! h264parse ! queue ! matroskamux name=mux ! filesink name=file"));
-        if audio.device.is_some() {
-            description.push_str(" pulsesrc name=audio ! queue ! audioconvert ! audioresample ! audio/x-raw,rate=48000 ! volume name=gain ! opusenc ! queue ! mux.");
-        }
+        audio.recording_chain(&mut description);
     } else {
         description.push_str("videoconvert ! pngenc snapshot=true ! filesink name=file");
     }
@@ -259,10 +298,20 @@ fn run(req: Request, path: &Path, source: &str, revoked: &AtomicBool, audio: &In
         path.to_str()
             .context("GStreamer needs a UTF-8 destination")?,
     );
-    if let Some(device) = &audio.device {
-        element("audio")?.set_property("device", device);
-        element("gain")?.set_property("volume", gain_multiplier(audio.gain_db));
-        element("gain")?.set_property("mute", audio.muted);
+    // Keep headroom when two inputs are mixed at unity gain.
+    let headroom = if audio.microphone.is_some() && audio.playback.is_some() {
+        0.5
+    } else {
+        1.0
+    };
+    if let Some(device) = &audio.microphone {
+        element("microphone")?.set_property("device", device);
+        element("mic_gain")?.set_property("volume", headroom * gain_multiplier(audio.gain_db));
+        element("mic_gain")?.set_property("mute", audio.muted);
+    }
+    if let Some(device) = &audio.playback {
+        element("playback")?.set_property("device", device);
+        element("playback_gain")?.set_property("volume", headroom);
     }
     if region {
         let crop = element("crop")?;
@@ -424,7 +473,7 @@ mod tests {
             &path,
             "videotestsrc name=source num-buffers=1 ! video/x-raw,width=320,height=180",
             &AtomicBool::new(false),
-            &Input::default(),
+            &Inputs::default(),
         )?;
         let png = std::fs::read(path)?;
         assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");

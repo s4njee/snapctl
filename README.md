@@ -10,7 +10,7 @@ Use current stable Rust with the native build tools for your OS. Linux needs a w
 cargo run --locked -p snapctl-desktop
 ```
 
-Choose Screenshot for a lossless PNG or Record for a fixed 60-second H.264 clip. Window and Display use your system picker. Region currently crops the middle half of the chosen display in each dimension. Record offers Off, Mic or System. On Linux, open Input to follow the default microphone or pin a named device. Use Test input to check the level and adjust gain or mute. The recorder uses PulseAudio or PipeWire’s PulseAudio service and `pactl` to list devices.
+Choose Screenshot for a lossless PNG or Record for a fixed 60-second H.264 clip. Window and Display use your system picker. Region currently crops the middle half of the chosen display in each dimension. On Linux, Record offers Off, Mic, System or Both. Open Devices to choose a microphone and playback output independently. Test input measures the selected device, and the Microphone tab also offers gain and mute. Both mixes the two sources into one Opus track. The recorder uses PulseAudio or PipeWire’s PulseAudio service and `pactl` to list devices.
 
 Files go to `./captures/` unless you set `SNAPCTL_OUTPUT`. Tab and Shift-Tab move between visible controls. Enter or Space activates the focused control. With focus on the bar itself, Enter starts the current action. Escape restores the last submitted choices. Once the system picker opens, cancel selection there. This prototype has no early stop or pause control yet.
 

@@ -9,15 +9,16 @@ use std::{io::Write, path::PathBuf, time::Duration};
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
-pub struct Microphone {
+pub struct AudioSettings {
     device: Option<String>,
+    playback: Option<String>,
     gain_db: i32,
     muted: bool,
 }
 
-impl Global for Microphone {}
+impl Global for AudioSettings {}
 
-impl Microphone {
+impl AudioSettings {
     fn path() -> anyhow::Result<PathBuf> {
         let config = std::env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
@@ -59,12 +60,36 @@ impl Microphone {
             microphone: self.device.clone(),
             microphone_gain_db: self.gain_db,
             microphone_muted: self.muted,
-            ..AudioDevices::default()
+            playback: self.playback.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum DeviceKind {
+    #[default]
+    Mic,
+    Playback,
+}
+
+impl DeviceKind {
+    fn selected(self, settings: &AudioSettings) -> &Option<String> {
+        match self {
+            Self::Mic => &settings.device,
+            Self::Playback => &settings.playback,
+        }
+    }
+
+    fn set(self, settings: &mut AudioSettings, device: Option<String>) {
+        match self {
+            Self::Mic => settings.device = device,
+            Self::Playback => settings.playback = device,
         }
     }
 }
 
 struct InputWindow {
+    kind: DeviceKind,
     inventory: Option<AudioInventory>,
     feedback: Option<String>,
     peak: Option<f64>,
@@ -88,7 +113,7 @@ pub fn open(cx: &mut App) {
             ..Default::default()
         },
         |window, cx| {
-            window.set_window_title("Snapctl Microphone");
+            window.set_window_title("Snapctl Audio Devices");
             cx.new(InputWindow::new)
         },
     ) {
@@ -122,6 +147,7 @@ impl InputWindow {
         })
         .detach();
         Self {
+            kind: DeviceKind::Mic,
             inventory: None,
             feedback: None,
             peak: None,
@@ -129,8 +155,8 @@ impl InputWindow {
         }
     }
 
-    fn change(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Microphone)) {
-        let mut microphone = cx.global::<Microphone>().clone();
+    fn change(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut AudioSettings)) {
+        let mut microphone = cx.global::<AudioSettings>().clone();
         change(&mut microphone);
         self.peak = None;
         self.feedback = match microphone.save() {
@@ -145,25 +171,33 @@ impl InputWindow {
         if self.testing {
             return;
         }
-        let microphone = cx.global::<Microphone>().clone();
+        let microphone = cx.global::<AudioSettings>().clone();
         self.peak = None;
         self.feedback = None;
         self.testing = true;
+        let kind = self.kind;
         let worker = cx.background_executor().spawn(async move {
             let inventory = AudioInventory::query()?;
-            measure_audio(
-                inventory.microphone(microphone.device.as_deref())?,
-                microphone.gain_db,
-                microphone.muted,
-            )
+            match kind {
+                DeviceKind::Mic => measure_audio(
+                    inventory.microphone(microphone.device.as_deref())?,
+                    microphone.gain_db,
+                    microphone.muted,
+                ),
+                DeviceKind::Playback => {
+                    measure_audio(inventory.monitor(microphone.playback.as_deref())?, 0, false)
+                }
+            }
         });
         cx.spawn(async move |view, cx| {
             let result = worker.await;
             let _ = view.update(cx, |panel, cx| {
                 panel.testing = false;
-                match result {
-                    Ok(peak) => panel.peak = Some(peak),
-                    Err(error) => panel.feedback = Some(error.to_string()),
+                if panel.kind == kind {
+                    match result {
+                        Ok(peak) => panel.peak = Some(peak),
+                        Err(error) => panel.feedback = Some(error.to_string()),
+                    }
                 }
                 cx.notify();
             });
@@ -175,24 +209,35 @@ impl InputWindow {
 
 impl Render for InputWindow {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let microphone = cx.global::<Microphone>().clone();
+        let microphone = cx.global::<AudioSettings>().clone();
+        let kind = self.kind;
+        let selected = kind.selected(&microphone);
         let mut devices = div()
-            .id("microphone-list")
+            .id("audio-device-list")
             .flex()
             .flex_col()
             .gap_2()
             .flex_1()
             .overflow_y_scroll()
             .child(
-                button("default", "Follow default", microphone.device.is_none()).on_click(
-                    cx.listener(|panel, _, _, cx| panel.change(cx, |mic| mic.device = None)),
-                ),
+                button("default", "Follow default", selected.is_none()).on_click(cx.listener(
+                    move |panel, _, _, cx| panel.change(cx, |settings| kind.set(settings, None)),
+                )),
             );
         if let Some(inventory) = &self.inventory {
-            for (index, device) in inventory.microphones.iter().enumerate() {
+            let (entries, available) = match kind {
+                DeviceKind::Mic => (
+                    &inventory.microphones,
+                    inventory.microphone(selected.as_deref()).is_ok(),
+                ),
+                DeviceKind::Playback => (
+                    &inventory.playback,
+                    inventory.monitor(selected.as_deref()).is_ok(),
+                ),
+            };
+            for (index, device) in entries.iter().enumerate() {
                 let name = device.name.clone();
-                let duplicate = inventory
-                    .microphones
+                let duplicate = entries
                     .iter()
                     .filter(|other| other.description == device.description)
                     .count()
@@ -203,21 +248,18 @@ impl Render for InputWindow {
                     device.description.clone()
                 };
                 devices = devices.child(
-                    button(
-                        ("device", index),
-                        label,
-                        microphone.device.as_ref() == Some(&name),
-                    )
-                    .on_click(cx.listener(move |panel, _, _, cx| {
-                        panel.change(cx, |mic| mic.device = Some(name.clone()))
-                    })),
+                    button(("device", index), label, selected.as_ref() == Some(&name)).on_click(
+                        cx.listener(move |panel, _, _, cx| {
+                            panel.change(cx, |settings| kind.set(settings, Some(name.clone())))
+                        }),
+                    ),
                 );
             }
-            if inventory.microphone(microphone.device.as_deref()).is_err() {
+            if !available {
                 devices = devices.child(
                     div()
                         .text_color(rgb(0xe5b967))
-                        .child("Selected input unavailable"),
+                        .child("Selected device unavailable"),
                 );
             }
         }
@@ -233,34 +275,54 @@ impl Render for InputWindow {
             .bg(rgb(0x101214))
             .text_color(rgb(0xe8eaed))
             .text_size(px(14.))
-            .child(devices)
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(button("down", "−6 dB", false).on_click(cx.listener(
-                        |panel, _, _, cx| {
-                            panel.change(cx, |mic| mic.gain_db = (mic.gain_db - 6).max(-24));
-                        },
-                    )))
-                    .child(format!("Gain {:+} dB", microphone.gain_db))
-                    .child(
-                        button("up", "+6 dB", false).on_click(cx.listener(|panel, _, _, cx| {
-                            panel.change(cx, |mic| mic.gain_db = (mic.gain_db + 6).min(18));
-                        })),
-                    )
-                    .child(
-                        button(
-                            "muted",
-                            if microphone.muted { "Muted" } else { "Mute" },
-                            microphone.muted,
-                        )
-                        .on_click(cx.listener(|panel, _, _, cx| {
-                            panel.change(cx, |mic| mic.muted = !mic.muted)
-                        })),
-                    ),
+                div().flex().gap_2().children(
+                    [
+                        (DeviceKind::Mic, "Microphone"),
+                        (DeviceKind::Playback, "Playback"),
+                    ]
+                    .map(|(tab, title)| {
+                        button(title, title, kind == tab).on_click(cx.listener(
+                            move |panel, _, _, cx| {
+                                panel.kind = tab;
+                                panel.peak = None;
+                                panel.feedback = None;
+                                cx.notify();
+                            },
+                        ))
+                    }),
+                ),
             )
+            .child(devices)
+            .when(kind == DeviceKind::Mic, |body| {
+                body.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(button("down", "−6 dB", false).on_click(cx.listener(
+                            |panel, _, _, cx| {
+                                panel.change(cx, |mic| mic.gain_db = (mic.gain_db - 6).max(-24));
+                            },
+                        )))
+                        .child(format!("Gain {:+} dB", microphone.gain_db))
+                        .child(button("up", "+6 dB", false).on_click(cx.listener(
+                            |panel, _, _, cx| {
+                                panel.change(cx, |mic| mic.gain_db = (mic.gain_db + 6).min(18));
+                            },
+                        )))
+                        .child(
+                            button(
+                                "muted",
+                                if microphone.muted { "Muted" } else { "Mute" },
+                                microphone.muted,
+                            )
+                            .on_click(cx.listener(
+                                |panel, _, _, cx| panel.change(cx, |mic| mic.muted = !mic.muted),
+                            )),
+                        ),
+                )
+            })
             .child(
                 div()
                     .flex()
@@ -333,17 +395,19 @@ mod tests {
     fn persists_input_identity_gain_and_mute() -> anyhow::Result<()> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("microphone.json");
-        let first = Microphone {
+        let first = AudioSettings {
             device: Some("alsa_input.usb-test".into()),
             gain_db: 6,
             muted: true,
+            playback: Some("alsa_output.test".into()),
         };
         first.save_to(&path)?;
-        let loaded: Microphone = serde_json::from_slice(&std::fs::read(path)?)?;
+        let loaded: AudioSettings = serde_json::from_slice(&std::fs::read(path)?)?;
         let devices = loaded.devices();
         assert_eq!(devices.microphone.as_deref(), Some("alsa_input.usb-test"));
         assert_eq!(devices.microphone_gain_db, 6);
         assert!(devices.microphone_muted);
+        assert_eq!(devices.playback.as_deref(), Some("alsa_output.test"));
         Ok(())
     }
 }

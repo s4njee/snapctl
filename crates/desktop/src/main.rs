@@ -1,7 +1,7 @@
+#[cfg(target_os = "linux")]
+mod audio_settings;
 mod bar;
 mod icons;
-#[cfg(target_os = "linux")]
-mod microphone;
 
 use bar::CaptureBar;
 use gpui::{App, Bounds, QuitMode, WindowBounds, WindowOptions, prelude::*, px, size};
@@ -16,7 +16,7 @@ fn show(cx: &mut App) {
         bar.update(cx, |_, window, _| window.activate_window())
             .unwrap();
     } else {
-        let dimensions = size(px(536.), px(244.));
+        let dimensions = size(px(560.), px(244.));
         let bounds = Bounds::centered(None, dimensions, cx);
         cx.open_window(
             WindowOptions {
@@ -41,7 +41,7 @@ fn main() {
     app.on_reopen(show);
     app.run(move |cx| {
         #[cfg(target_os = "linux")]
-        cx.set_global(microphone::Microphone::load());
+        cx.set_global(audio_settings::AudioSettings::load());
         cx.set_quit_mode(if smoke {
             QuitMode::Explicit
         } else {

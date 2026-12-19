@@ -22,6 +22,8 @@ fn main() -> Result<()> {
             Some("--mic") => req.audio = Audio::Microphone,
             Some("--playback") => req.audio = Audio::System,
             #[cfg(target_os = "linux")]
+            Some("--both") => req.audio = Audio::Both,
+            #[cfg(target_os = "linux")]
             Some("--mic-device") => {
                 devices.microphone = Some(
                     args.next()
@@ -29,7 +31,11 @@ fn main() -> Result<()> {
                         .into_string()
                         .map_err(|_| anyhow::anyhow!("Microphone names must be UTF-8"))?,
                 );
-                req.audio = Audio::Microphone;
+                req.audio = if devices.playback.is_some() {
+                    Audio::Both
+                } else {
+                    Audio::Microphone
+                };
             }
             #[cfg(target_os = "linux")]
             Some("--playback-device") => {
@@ -39,7 +45,11 @@ fn main() -> Result<()> {
                         .into_string()
                         .map_err(|_| anyhow::anyhow!("Playback names must be UTF-8"))?,
                 );
-                req.audio = Audio::System;
+                req.audio = if devices.microphone.is_some() {
+                    Audio::Both
+                } else {
+                    Audio::System
+                };
             }
             Some("--seconds") => {
                 req.seconds = Some(args.next().context("duration")?.to_string_lossy().parse()?)
