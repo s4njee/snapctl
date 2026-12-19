@@ -21,6 +21,8 @@ enum Command {
     Screenshot,
     Record,
     Recents,
+    Pause,
+    Stop,
     LaunchAtLogin(bool),
     Quit,
     Offline,
@@ -66,6 +68,8 @@ impl Tray for CaptureTray {
             item("Open Capture Bar", Command::Open),
             item("Take Screenshot", Command::Screenshot),
             item("Start Recording", Command::Record),
+            item("Pause or Resume", Command::Pause),
+            item("Stop Capture", Command::Stop),
             item("Recent Captures", Command::Recents),
             MenuItem::Separator,
             CheckmarkItem {
@@ -156,17 +160,20 @@ fn dispatch(app: &mut App, command: Command) {
             }
         }
         Command::Recents => crate::recents::open(app),
-        Command::Quit => {
-            if let Some(window) = bar(app)
-                && window.read(app).is_ok_and(CaptureBar::is_busy)
-            {
-                show(app);
-                let _ = window.update(app, |view, _, cx| {
-                    view.show_message(
-                        "Capture in progress. Quit after the file is saved.".into(),
-                        cx,
-                    )
+        Command::Pause | Command::Stop => {
+            if let Some(window) = bar(app) {
+                let _ = window.update(app, |view, _, _| {
+                    if matches!(command, Command::Pause) {
+                        view.toggle_pause();
+                    } else {
+                        view.stop();
+                    }
                 });
+            }
+        }
+        Command::Quit => {
+            if let Some(window) = bar(app) {
+                let _ = window.update(app, |view, window, cx| view.request_quit(window, cx));
             } else {
                 app.quit();
             }

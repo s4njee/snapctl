@@ -3,6 +3,8 @@ use gpui::{
     Context, Div, FocusHandle, FontWeight, KeyDownEvent, Stateful, Window as GpuiWindow, div,
     prelude::*, px, rgb,
 };
+#[cfg(target_os = "linux")]
+use snapctl_capture::session_control::{CaptureCancelled, Phase, SessionControl};
 use snapctl_capture::{Audio, Request, Source};
 use std::{path::PathBuf, time::SystemTime};
 
@@ -10,12 +12,16 @@ const ACCENT: u32 = 0xe5484d;
 const TEXT: u32 = 0xe8eaed;
 const MUTED: u32 = 0x9aa0a7;
 const BORDER: u32 = 0x26292e;
+#[cfg(target_os = "linux")]
+const DELAYS: [u64; 4] = [0, 3, 5, 10];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Control {
     Screenshot,
     Record,
     Hide,
+    #[cfg(target_os = "linux")]
+    Delay,
     Display,
     Window,
     Region,
@@ -26,6 +32,8 @@ enum Control {
     Both,
     #[cfg(target_os = "linux")]
     Input,
+    #[cfg(target_os = "linux")]
+    Pause,
     Start,
 }
 
@@ -35,6 +43,8 @@ const CONTROLS: &[Control] = &[
     Screenshot,
     Record,
     Hide,
+    #[cfg(target_os = "linux")]
+    Delay,
     Display,
     Window,
     Region,
@@ -45,6 +55,8 @@ const CONTROLS: &[Control] = &[
     Both,
     #[cfg(target_os = "linux")]
     Input,
+    #[cfg(target_os = "linux")]
+    Pause,
     Start,
 ];
 
@@ -93,7 +105,7 @@ impl Choices {
             #[cfg(target_os = "linux")]
             Both => self.audio = Audio::Both,
             #[cfg(target_os = "linux")]
-            Input => (),
+            Input | Delay | Pause => (),
             Hide | Start => (),
         }
     }
@@ -108,6 +120,14 @@ pub struct CaptureBar {
     message: Option<String>,
     #[cfg(target_os = "linux")]
     portal: std::sync::Arc<std::sync::Mutex<snapctl_capture::PreviousSource>>,
+    #[cfg(target_os = "linux")]
+    control: Option<SessionControl>,
+    #[cfg(target_os = "linux")]
+    delay_index: usize,
+    #[cfg(target_os = "linux")]
+    quit_after_capture: bool,
+    #[cfg(target_os = "linux")]
+    quit_prompt: bool,
 }
 
 impl CaptureBar {
@@ -116,7 +136,11 @@ impl CaptureBar {
         window.focus(&root, cx);
         let view = cx.weak_entity();
         window.on_window_should_close(cx, move |_window, cx| {
-            if view.upgrade().is_some_and(|bar| bar.read(cx).busy) {
+            if let Some(bar) = view.upgrade()
+                && bar.read(cx).busy
+            {
+                #[cfg(target_os = "linux")]
+                bar.update(cx, |bar, cx| bar.request_quit(_window, cx));
                 return false;
             }
             #[cfg(target_os = "linux")]
@@ -140,6 +164,14 @@ impl CaptureBar {
             message: None,
             #[cfg(target_os = "linux")]
             portal: Default::default(),
+            #[cfg(target_os = "linux")]
+            control: None,
+            #[cfg(target_os = "linux")]
+            delay_index: 0,
+            #[cfg(target_os = "linux")]
+            quit_after_capture: false,
+            #[cfg(target_os = "linux")]
+            quit_prompt: false,
         }
     }
 
@@ -157,8 +189,51 @@ impl CaptureBar {
     }
 
     #[cfg(target_os = "linux")]
-    pub fn is_busy(&self) -> bool {
-        self.busy
+    pub fn toggle_pause(&self) {
+        if let Some(session) = &self.control {
+            session.toggle_pause();
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn stop(&self) {
+        if let Some(session) = &self.control {
+            session.stop();
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn request_quit(&mut self, window: &mut GpuiWindow, cx: &mut Context<Self>) {
+        if !self.busy {
+            cx.quit();
+            return;
+        }
+        if self.quit_prompt || self.quit_after_capture {
+            return;
+        }
+        self.quit_prompt = true;
+        let confirmation = window.prompt(
+            gpui::PromptLevel::Warning,
+            "Stop the capture and quit?",
+            Some("The current file will be saved."),
+            &["Keep Capturing", "Stop and Quit"],
+            cx,
+        );
+        cx.spawn(async move |view, cx| {
+            let reply = confirmation.await;
+            let _ = view.update(cx, |bar, cx| {
+                bar.quit_prompt = false;
+                if matches!(reply, Ok(1)) {
+                    if !bar.busy {
+                        cx.quit();
+                    } else {
+                        bar.quit_after_capture = true;
+                        bar.stop();
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     #[cfg(target_os = "linux")]
@@ -182,7 +257,23 @@ impl CaptureBar {
             window.minimize_window();
             return;
         }
+        #[cfg(target_os = "linux")]
+        if self.busy && button == Pause {
+            self.toggle_pause();
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        if self.busy && button == Start {
+            self.stop();
+            return;
+        }
         if self.busy {
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        if button == Delay {
+            self.delay_index = (self.delay_index + 1) % DELAYS.len();
+            cx.notify();
             return;
         }
         #[cfg(target_os = "linux")]
@@ -211,6 +302,42 @@ impl CaptureBar {
                 .into(),
             );
             #[cfg(target_os = "linux")]
+            let control = {
+                let control =
+                    SessionControl::new(std::time::Duration::from_secs(DELAYS[self.delay_index]));
+                self.control = Some(control.clone());
+                let monitored = control.clone();
+                if req.source != Source::Window
+                    && cx
+                        .try_global::<crate::tray::TrayState>()
+                        .is_some_and(|state| state.0)
+                {
+                    window.minimize_window();
+                }
+                cx.spawn(async move |view, cx| {
+                    loop {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(100))
+                            .await;
+                        let active = view.update(cx, |bar, cx| {
+                            let Some(current) = &bar.control else {
+                                return false;
+                            };
+                            if !current.same_session(&monitored) {
+                                return false;
+                            }
+                            cx.notify();
+                            true
+                        });
+                        if !matches!(active, Ok(true)) {
+                            break;
+                        }
+                    }
+                })
+                .detach();
+                control
+            };
+            #[cfg(target_os = "linux")]
             let devices = cx
                 .global::<crate::audio_settings::AudioSettings>()
                 .devices();
@@ -228,13 +355,25 @@ impl CaptureBar {
                 save(
                     req,
                     #[cfg(target_os = "linux")]
-                    (devices, &mut previous),
+                    (devices, &mut previous, control),
                 )
             });
             cx.spawn(async move |this, cx| {
                 let result = worker.await;
                 let _ = this.update(cx, |bar, cx| {
                     bar.busy = false;
+                    #[cfg(target_os = "linux")]
+                    {
+                        bar.control = None;
+                        let quit = std::mem::take(&mut bar.quit_after_capture);
+                        if quit
+                            && result
+                                .as_ref()
+                                .map_or_else(|error| error.is::<CaptureCancelled>(), |_| true)
+                        {
+                            cx.quit();
+                        }
+                    }
                     bar.message = Some(match result {
                         Ok(path) => format!("Saved to {}", path.display()),
                         Err(err) => {
@@ -258,6 +397,15 @@ impl CaptureBar {
         match key.key.as_str() {
             "tab" if key.modifiers.shift => window.focus_prev(cx),
             "tab" => window.focus_next(cx),
+            #[cfg(target_os = "linux")]
+            "escape"
+                if self.busy
+                    && self.control.as_ref().is_some_and(|session| {
+                        matches!(session.status().phase, Phase::Selecting | Phase::Countdown)
+                    }) =>
+            {
+                self.stop()
+            }
             "escape" if !self.busy => {
                 self.choices = self.previous;
                 self.message = Some("Selection cancelled".into());
@@ -302,11 +450,52 @@ impl CaptureBar {
             #[cfg(target_os = "linux")]
             Input => ("Devices", None, false),
             Hide => ("Hide", None, false),
+            #[cfg(target_os = "linux")]
+            Delay => (
+                ["No delay", "Delay 3 s", "Delay 5 s", "Delay 10 s"][self.delay_index],
+                None,
+                false,
+            ),
+            #[cfg(target_os = "linux")]
+            Pause => (
+                if self
+                    .control
+                    .as_ref()
+                    .is_some_and(|session| session.status().phase == Phase::Paused)
+                {
+                    "Resume"
+                } else {
+                    "Pause"
+                },
+                None,
+                false,
+            ),
+            #[cfg(target_os = "linux")]
+            Start if self.control.is_some() => (
+                match self.control.as_ref().unwrap().status().phase {
+                    Phase::Selecting | Phase::Countdown => "Cancel",
+                    Phase::Recording | Phase::Paused => "Stop",
+                    Phase::Finalizing => "Saving…",
+                },
+                None,
+                false,
+            ),
             Start if self.busy => ("In progress…", None, false),
+            #[cfg(target_os = "linux")]
+            Start if self.choices.recording => ("Record", None, false),
             Start if self.choices.recording => ("Record 60 s", None, false),
             Start => ("Capture PNG", None, false),
         };
         let disabled = self.busy && control != Hide;
+        #[cfg(target_os = "linux")]
+        let disabled = self
+            .control
+            .as_ref()
+            .map_or(disabled, |session| match control {
+                Start => session.status().phase == Phase::Finalizing,
+                Pause => !matches!(session.status().phase, Phase::Recording | Phase::Paused),
+                _ => disabled,
+            });
         let primary = control == Start && !disabled;
         let color = if primary {
             0x0b0c0d
@@ -367,11 +556,36 @@ impl Render for CaptureBar {
         let request = self.choices.request();
         let hint = match request.source {
             Source::CenterRegion => {
-                "Captures the center half of the selected display on each axis."
+                "Center crop of the chosen display. Move controls away from the capture area."
             }
             Source::Window => "Choose one window in the system picker.",
-            _ => "Choose a display in the system picker.",
+            _ => "Choose a display. Move controls to a different display or use Hide.",
         };
+        #[cfg(target_os = "linux")]
+        let status = self.control.as_ref().map(|session| {
+            let status = session.status();
+            let time = status.elapsed.as_secs();
+            let audio = match request.audio {
+                Audio::Off => "audio off",
+                Audio::Microphone => "microphone",
+                Audio::System => "system audio",
+                Audio::Both => "microphone and system audio",
+            };
+            match status.phase {
+                Phase::Selecting => "Choose a source in the system picker.".into(),
+                Phase::Countdown => format!(
+                    "Starting in {} s",
+                    status.remaining.as_secs_f64().ceil() as u64
+                ),
+                Phase::Recording => {
+                    format!("Recording {:02}:{:02} · {audio}", time / 60, time % 60)
+                }
+                Phase::Paused => format!("Paused {:02}:{:02} · {audio}", time / 60, time % 60),
+                Phase::Finalizing => "Finishing the capture…".into(),
+            }
+        });
+        #[cfg(not(target_os = "linux"))]
+        let status: Option<String> = None;
         let row = || div().flex().items_center().gap_2();
         div()
             .track_focus(&self.root)
@@ -396,7 +610,19 @@ impl Render for CaptureBar {
                             .child(self.button(Screenshot, cx))
                             .child(self.button(Record, cx)),
                     )
-                    .child(self.button(Hide, cx)),
+                    .child(row().child(self.button(Hide, cx)).when(
+                        cfg!(target_os = "linux"),
+                        |row| {
+                            #[cfg(target_os = "linux")]
+                            {
+                                row.child(self.button(Delay, cx))
+                            }
+                            #[cfg(not(target_os = "linux"))]
+                            {
+                                row
+                            }
+                        },
+                    )),
             )
             .child(
                 div()
@@ -414,7 +640,7 @@ impl Render for CaptureBar {
                             .child(
                                 row()
                                     .text_color(rgb(MUTED))
-                                    .when(self.choices.recording, |s| {
+                                    .when(self.choices.recording && !self.busy, |s| {
                                         s.child("Audio").children(
                                             [
                                                 Silent,
@@ -428,11 +654,23 @@ impl Render for CaptureBar {
                                             .map(|btn| self.button(btn, cx)),
                                         )
                                     })
-                                    .when(!self.choices.recording, |s| {
+                                    .when(!self.choices.recording && !self.busy, |s| {
                                         s.child("PNG  ·  Lossless image")
                                     }),
                             )
-                            .child(self.button(Start, cx)),
+                            .child(
+                                row()
+                                    .when(self.busy, |row| {
+                                        #[cfg(target_os = "linux")]
+                                        {
+                                            if self.choices.recording {
+                                                return row.child(self.button(Pause, cx));
+                                            }
+                                        }
+                                        row
+                                    })
+                                    .child(self.button(Start, cx)),
+                            ),
                     )
                     .child(
                         div()
@@ -441,7 +679,11 @@ impl Render for CaptureBar {
                             .text_size(px(13.))
                             .line_height(px(18.))
                             .overflow_hidden()
-                            .child(self.message.clone().unwrap_or_else(|| hint.into())),
+                            .child(
+                                status
+                                    .or_else(|| self.message.clone())
+                                    .unwrap_or_else(|| hint.into()),
+                            ),
                     ),
             )
     }
@@ -458,6 +700,7 @@ fn save(
     #[cfg(target_os = "linux")] options: (
         snapctl_capture::audio::AudioDevices,
         &mut snapctl_capture::PreviousSource,
+        SessionControl,
     ),
 ) -> anyhow::Result<PathBuf> {
     let folder = capture_folder();
@@ -467,7 +710,7 @@ fn save(
         .as_millis();
     let path = folder.join(format!("Snapctl-{timestamp}.{}", request.extension()));
     #[cfg(target_os = "linux")]
-    request.capture_linux(&path, Some(options.1), options.0)?;
+    request.capture_linux(&path, Some(options.1), options.0, Some(options.2))?;
     #[cfg(not(target_os = "linux"))]
     request.capture(&path)?;
     Ok(path)
@@ -483,7 +726,16 @@ pub fn smoke_controls(recording: bool, window: &mut GpuiWindow, cx: &mut gpui::A
         );
     };
     let order: &[Control] = if recording {
-        &[Hide, Display, Window, Region, Silent, Mic]
+        &[
+            Hide,
+            #[cfg(target_os = "linux")]
+            Delay,
+            Display,
+            Window,
+            Region,
+            Silent,
+            Mic,
+        ]
     } else {
         &[Screenshot, Record]
     };

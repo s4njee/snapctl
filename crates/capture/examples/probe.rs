@@ -76,7 +76,7 @@ fn main() -> Result<()> {
     );
     #[cfg(target_os = "linux")]
     {
-        req.capture_linux(output, None, devices)
+        req.capture_linux(output, None, devices, None)
     }
     #[cfg(not(target_os = "linux"))]
     {

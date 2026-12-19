@@ -1,6 +1,7 @@
 use crate::{
     Audio, Request, Source,
     audio::{AudioDevices, AudioInventory, gain_multiplier},
+    session_control::{CaptureCancelled, Phase, SessionControl},
 };
 use anyhow::{Context, Result, bail, ensure};
 use ashpd::desktop::{
@@ -36,6 +37,7 @@ pub fn capture(
     path: &Path,
     previous: Option<&mut PreviousSource>,
     devices: AudioDevices,
+    control: Option<SessionControl>,
 ) -> Result<()> {
     gst::init()?;
     let audio = Inputs::resolve(request, devices)?;
@@ -49,9 +51,10 @@ pub fn capture(
             ),
             &AtomicBool::new(false),
             &audio,
+            control.as_ref(),
         );
     }
-    future::block_on(portal_capture(request, path, previous, audio))
+    future::block_on(portal_capture(request, path, previous, audio, control))
 }
 
 async fn portal_capture(
@@ -59,6 +62,7 @@ async fn portal_capture(
     path: &Path,
     mut previous: Option<&mut PreviousSource>,
     audio: Inputs,
+    control: Option<SessionControl>,
 ) -> Result<()> {
     let portal = Screencast::new()
         .await
@@ -93,19 +97,29 @@ async fn portal_capture(
                 })
                 .set_restore_token(token.as_deref());
         }
-        let selection = async {
+        let select = async {
             portal.select_sources(&session, options).await?.response()?;
             portal
                 .start(&session, None, Default::default())
                 .await?
                 .response()
-        }
-        .await;
+        };
+        let selection = if let Some(control) = &control {
+            future::race(select, async {
+                while !control.stopped() {
+                    async_io::Timer::after(Duration::from_millis(50)).await;
+                }
+                Err(ashpd::Error::Response(ResponseError::Cancelled))
+            })
+            .await
+        } else {
+            select.await
+        };
         let response = match selection {
             Ok(response) => response,
             Err(ashpd::Error::Response(ResponseError::Cancelled)) => {
                 let _ = session.close().await;
-                bail!("Screen sharing cancelled. Choose Capture or Record to try again.");
+                return Err(CaptureCancelled.into());
             }
             Err(_) if token.take().is_some() => {
                 let _ = session.close().await;
@@ -139,7 +153,14 @@ async fn portal_capture(
                     "pipewiresrc name=source fd={} path={node} keepalive-time=250",
                     remote.as_raw_fd()
                 );
-                run(request, &path, &source, &worker_revoked, &audio)
+                run(
+                    request,
+                    &path,
+                    &source,
+                    &worker_revoked,
+                    &audio,
+                    control.as_ref(),
+                )
             });
             future::race(capture, async move {
                 if closed.next().await.is_some() {
@@ -259,6 +280,7 @@ fn run(
     source: &str,
     revoked: &AtomicBool,
     audio: &Inputs,
+    control: Option<&SessionControl>,
 ) -> Result<()> {
     let region = req.source == Source::CenterRegion;
     let mut description = format!(
@@ -335,12 +357,13 @@ fn run(
         );
     }
     let stats = Arc::new(Mutex::new(Stats::default()));
+    let limit = if control.is_some() { None } else { req.seconds };
     let input = stats.clone();
     let src = element("source")?.static_pad("src").unwrap();
     src.add_probe(gst::PadProbeType::BUFFER, move |_, info| {
         if let Some(buffer) = info.buffer() {
             let mut s = input.lock().unwrap();
-            if let (Some(seconds), Some(first), Some(pts)) = (req.seconds, s.first, buffer.pts())
+            if let (Some(seconds), Some(first), Some(pts)) = (limit, s.first, buffer.pts())
                 && pts >= first + gst::ClockTime::from_seconds(seconds.into())
             {
                 return gst::PadProbeReturn::Drop;
@@ -384,10 +407,14 @@ fn run(
             });
     }
     let bus = pipe.bus().unwrap();
+    if let Some(control) = control {
+        control.countdown()?;
+    }
     pipe.set_state(gst::State::Playing)?;
     let start = Instant::now();
     let mut first_frame = None;
     let mut stopping = None;
+    let mut paused = false;
     loop {
         ensure!(
             !revoked.load(Ordering::Acquire),
@@ -411,6 +438,9 @@ fn run(
         }
         if first_frame.is_none() && stats.lock().unwrap().input > 0 {
             first_frame = Some(Instant::now());
+            if let Some(control) = control {
+                control.set_phase(Phase::Recording);
+            }
             println!(
                 "source_caps={}",
                 src.current_caps().context("missing negotiated format")?
@@ -421,15 +451,39 @@ fn run(
                 Instant::now().duration_since(end) < Duration::from_secs(10),
                 "finalize timeout"
             );
-        } else if let (Some(seconds), Some(first)) = (req.seconds, first_frame) {
-            if first.elapsed() >= Duration::from_secs(seconds.into()) {
-                ensure!(
-                    pipe.send_event(gst::event::Eos::new()),
-                    "could not finalize capture"
-                );
-                stopping = Some(Instant::now());
+            continue;
+        }
+        if let Some(control) = control {
+            if control.stopped() && first_frame.is_none() {
+                return Err(CaptureCancelled.into());
             }
-        } else {
+            if first_frame.is_some() && !control.stopped() && paused != control.wants_pause() {
+                paused = control.wants_pause();
+                let (state, phase) = if paused {
+                    (gst::State::Paused, Phase::Paused)
+                } else {
+                    (gst::State::Playing, Phase::Recording)
+                };
+                pipe.set_state(state)?;
+                control.set_phase(phase);
+            }
+        }
+        let time_limit = limit
+            .zip(first_frame)
+            .is_some_and(|(seconds, first)| first.elapsed() >= Duration::from_secs(seconds.into()));
+        if control.is_some_and(SessionControl::stopped) || time_limit {
+            if let Some(control) = control {
+                control.set_phase(Phase::Finalizing);
+            }
+            if paused {
+                pipe.set_state(gst::State::Playing)?;
+            }
+            ensure!(
+                pipe.send_event(gst::event::Eos::new()),
+                "could not finalize capture"
+            );
+            stopping = Some(Instant::now());
+        } else if first_frame.is_none() {
             ensure!(
                 start.elapsed() < Duration::from_secs(15),
                 "no capture from selected source"
@@ -474,6 +528,7 @@ mod tests {
             "videotestsrc name=source num-buffers=1 ! video/x-raw,width=320,height=180",
             &AtomicBool::new(false),
             &Inputs::default(),
+            None,
         )?;
         let png = std::fs::read(path)?;
         assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
@@ -496,7 +551,7 @@ mod tests {
             audio: Audio::Off,
             force_copy: false,
         }
-        .capture_linux(&path, Some(&mut previous), AudioDevices::default())?;
+        .capture_linux(&path, Some(&mut previous), AudioDevices::default(), None)?;
         assert!(std::fs::read(path)?.starts_with(b"\x89PNG\r\n\x1a\n"));
         Ok(())
     }

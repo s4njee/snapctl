@@ -10,6 +10,9 @@ mod linux;
 #[cfg(target_os = "linux")]
 pub use linux::PreviousSource;
 
+#[cfg(target_os = "linux")]
+pub mod session_control;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
     Window,
@@ -53,7 +56,7 @@ impl Request {
     pub fn capture(self, output: &Path) -> Result<()> {
         #[cfg(target_os = "linux")]
         {
-            self.capture_linux(output, None, audio::AudioDevices::default())
+            self.capture_linux(output, None, audio::AudioDevices::default(), None)
         }
         #[cfg(target_os = "macos")]
         {
@@ -69,9 +72,10 @@ impl Request {
         output: &Path,
         previous: Option<&mut PreviousSource>,
         devices: audio::AudioDevices,
+        control: Option<session_control::SessionControl>,
     ) -> Result<()> {
         self.publish(output, |stage| {
-            linux::capture(self, stage, previous, devices)
+            linux::capture(self, stage, previous, devices, control)
         })
     }
 

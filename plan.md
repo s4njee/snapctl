@@ -23,7 +23,7 @@ Start the Mac experiments during M0 so Linux-specific assumptions do not become 
 
 | Target | What is known | What still needs proof |
 |---|---|---|
-| CachyOS, RX 9070 XT | Mesa 26.3.1, FFmpeg n9.1 and VA-API successfully encoded synthetic frames on the discrete GPU. The Radeon 610M is also present. | Actual compositor buffers, cross-GPU transfers, live audio, sustained frame rate and power use. |
+| CachyOS, RX 9070 XT | Mesa 26.3.1, FFmpeg n9.1 and VA-API successfully encoded synthetic frames on the discrete GPU. The Radeon 610M is also present. | Cross-GPU transfers, physical microphone behavior, sustained frame rate and power use. |
 | M1 MacBook Pro on local Wi-Fi | M1 Max, macOS 26.6.2, Xcode 27.3. The native GPUI smoke test and hardware-encoded window probe passed over SSH. | Verify the system picker, live audio and thermal behavior on battery and mains. |
 | Windows | Future target. | Identify a test PC, establish a supported OS floor and benchmark its graphics driver. |
 
@@ -33,7 +33,7 @@ On this Linux host, the 9070 XT currently resolves to `/dev/dri/by-path/pci-0000
 
 ### M0 window capture results
 
-**Exit test passed on the two development machines.** The GPUI smoke test opens and reopens the bar and exercises keyboard navigation, mode and audio selection, and cancellation. The [headless replay workflow](.github/workflows/replay.yml) checks timing and truncation. Interactive capture currently uses a fixed one-minute duration and a fixed central crop for Region. Device selection, freeform cropping and session controls are M1 work.
+**Exit test passed on the two development machines.** The GPUI smoke test opens and reopens the bar and exercises keyboard navigation, mode and audio selection, and cancellation. The [headless replay workflow](.github/workflows/replay.yml) checks timing and truncation. The M0 prototype used a fixed one-minute duration and a fixed central crop for Region. See the M1 results below for Linux session controls. Freeform cropping remains open.
 
 The [reproducible window probes](README.md#hardware-window-probe) produced the following H.264 files. FFprobe decoded the frame counts below. One sampled frame per second yielded 60 distinct images on each direct run. Both recorders reported zero internal drops. The four-second copy runs exercised a separate buffer per submitted frame.
 
@@ -52,7 +52,7 @@ KDE Plasma Wayland approved a generated test window through the ScreenCast porta
 
 Plasma registered the Linux tray through StatusNotifierItem. Tray actions saved two screenshots, reused the first session's grant on the second shot, and produced a 60.000-second hardware H.264 clip with 1,801 decoded frames. The isolated login toggle passed desktop entry validation, and the standalone capture bar remained available without a tray watcher.
 
-Linux live audio used a temporary PipeWire microphone-class source and a separate playback monitor. FFmpeg decoded the 440 Hz microphone tone and 880 Hz playback tone in separate recordings, with the other tone below 0.01% of the selected tone's amplitude. The input test measured −17.5 dBFS, verified a 6 dB gain change, and confirmed silence when muted. A missing default microphone returned an error without falling back to monitor audio. No physical microphone was available. With Both selected, the five-second Opus track contained both tones. With Off selected, FFprobe reported no audio track.
+Linux live audio used a temporary PipeWire microphone-class source and a separate playback monitor. FFmpeg decoded the 440 Hz microphone tone and 880 Hz playback tone in separate recordings, with the other tone below 0.01% of the selected tone's amplitude. The input test measured −17.5 dBFS, verified a 6 dB gain change, and confirmed silence when muted. A missing default microphone returned an error without falling back to monitor audio. No physical microphone was available. With Both selected, the five-second Opus track contained both tones. With Off selected, FFprobe reported no audio track. A recording with a three-second countdown and two two-second pauses produced 153 H.264 frames and 251 Opus packets in 5.010 seconds. The largest video packet gap was 132 ms, the largest audio packet gap was 20 ms, and the final audio and video packet timestamps were within 2 ms. In a second recording, Keep Capturing left the session paused, and Stop and Quit saved a playable H.264 and Opus clip before the app exited.
 
 ## Product and design
 
@@ -107,7 +107,7 @@ Use the current local `xcalibur` working tree as the visual reference. The live 
 
 - [x] **E03.1** As a user, I can start a screenshot or recording directly from the tray, reuse the last valid source, open Recents or quit. Implement Linux StatusNotifierItem and a visible fallback when the desktop has no tray host. Offer opt-in launch at login.
 - [ ] **E03.2** As a frequent user, I can rebind screenshot, start/stop, pause/resume and mic mute. Detect conflicts and rejected [GlobalShortcuts portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.GlobalShortcuts.html) bindings. Keep controls reachable when global shortcuts are unavailable.
-- [ ] **E03.3** As a presenter, I can start immediately or after 3, 5 or 10 seconds, pause, resume and stop from any control. Repeated commands never start two writers. Quit during capture offers to finalize or keep recording. Hide controls from output where supported and offer an off-source placement otherwise.
+- [x] **E03.3** As a presenter, I can start immediately or after 3, 5 or 10 seconds, pause, resume and stop from any control. Repeated commands never start two writers. Quit during capture offers to finalize or keep recording. Hide controls from output where supported and offer an off-source placement otherwise.
 
 ### E04 · Linux capture and selection — M0–M1 and M3
 
