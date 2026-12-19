@@ -1,0 +1,188 @@
+# Snapctl — screenshot and screen recorder plan
+
+Build a Rust and GPUI desktop app that stays in the tray, takes a screenshot in one action, and records a display, window or region with the audio the user chooses. A recording should be safe to keep as soon as the user presses Stop. Trimming, compression and animated exports can happen later without risking the original.
+
+**First usable build.** On the Linux workstation, open the tray menu, copy a region as PNG, then record a window with a selected microphone through the RX 9070 XT. Pause, resume, stop and play the file with sound. Repeat on the M1 MacBook Pro from its menu bar before calling the app cross-platform.
+
+## Delivery order
+
+Each row has an exit test. Story IDs below are stable so they can become issues. A checked box means the acceptance test has passed on the applicable platform.
+
+| Milestone | Scope | Exit test |
+|---|---|---|
+| M0 · Prove the pipeline | E01, E02.1 and early E04, E06 and E09 | Build on Linux and arm64 macOS. Capture real frames and produce a playable hardware-encoded clip on each. Log copies, encoder and timing. |
+| M1 · Linux daily use | E02–E07 except E04.4, plus E08.1–2 | Pass the first usable workflow on KDE Plasma Wayland, including denied permission, no tray host and a missing microphone. |
+| M2 · M1 Mac parity | E09 plus the shared Linux daily-use workflows | Run the same workflows locally on the Mac, including Retina scaling, permission changes and recovery. |
+| M3 · Linux and macOS 1.0 | E04.4, E08.3 and E10–E12 | Complete the codec and animation tests, meet the performance gates and install release builds on both machines. |
+| M4 · Windows | E13 | Pass the shared capture, audio, export and recovery suite on Windows hardware. |
+| Later · Creator features | E14 | Ship independently after measuring the cost of each feature. |
+
+Start the Mac experiments during M0 so Linux-specific assumptions do not become part of the shared engine. Windows can start once the shared interfaces stabilize.
+
+## Evidence from the development machines
+
+| Target | What is known | What still needs proof |
+|---|---|---|
+| CachyOS, RX 9070 XT | Mesa 26.3.1, FFmpeg n9.1 and VA-API successfully encoded synthetic frames on the discrete GPU. The Radeon 610M is also present. | Actual compositor buffers, cross-GPU transfers, live audio, sustained frame rate and power use. |
+| M1 MacBook Pro on local Wi-Fi | Development target supplied by the owner. No Mac tests have run yet. | Record the macOS and Xcode versions, supported capture APIs, actual hardware encoders and thermal behavior on battery and mains. |
+| Windows | Future target. | Identify a test PC, establish a supported OS floor and benchmark its graphics driver. |
+
+On this Linux host, the 9070 XT currently resolves to `/dev/dri/by-path/pci-0000:03:00.0-render` and the 610M to `pci-0000:17:00.0-render`. Discover these at runtime. Never assume that the first render node is the intended encoder.
+
+**Local smoke tests.** FFmpeg encoded 60 generated 1920×1080 frames at a nominal 60 fps into Matroska for each of H.264 High, HEVC Main, HEVC Main 10, AV1 Main 8-bit and AV1 Main 10-bit. FFprobe read all 60 frames for each variant. A second test converted a two-second H.264 clip into 320×180 GIF and animated AVIF at 10 fps. FFprobe verified the GIF and libavif's `avifdec` verified the AVIF. Both outputs contained 20 frames spanning two seconds. These checks used generated images and CPU uploads. They establish format support only. Live capture, sustained 60 fps and GPU buffer sharing remain open.
+
+## Product and design
+
+The capture bar has two modes, **Screenshot** and **Record**. Both show Display, Window and Region, a thumbnail of the approved source, a delay control and one primary action. Record adds microphone, system sound and a compact quality selector. Show the active encoder and estimated disk use under Details. Save the last settings independently for each mode.
+
+During recording, collapse to a small timer with a recording symbol, audio level, Mute, Pause and Stop. Closing the bar leaves the session controllable from the tray or a fallback window. After capture, offer Copy, Open, Reveal, Edit and Export where applicable. Keep recent captures and queued jobs in a separate window so taking another screenshot never requires dismissing an editor.
+
+### xxplorer appearance contract
+
+Use the current local `xcalibur` working tree as the visual reference. The live picker and theme code contain changes beyond the static design sheets. Capture the values and tests in Snapctl so builds work without a sibling checkout.
+
+| Reference under `xcalibur/` | What to match |
+|---|---|
+| `xxplorer/design/blackbird-tokens.css` and `crates/gui/blackbird/src/theme.rs` | Blackbird surfaces, typography, spacing and semantic states |
+| `xxplorer/crates/xx-ui/src/settings_pane.rs` → `PRESETS` | Swatch names, order and exact RGB values |
+| `xxplorer/crates/xx-core/src/config.rs` and `xxplorer/crates/xx-ui/src/settings.rs` | Accent selection, theme defaults and background tint names |
+| `xxplorer/crates/xx-ui/src/theme.rs` → `tokens`, `tinted`, `tint_backgrounds` | Tint math, eligible surfaces, exclusions and contrast tests |
+
+**Default appearance.** Start with Blackbird dark, the xxplorer default red accent and Theme’s own background. Use app `#101214`, panel `#0E1012`, toolbar `#131619`, elevated `#1A1E22`, border `#26292E`, primary text `#E8EAED` and muted text `#9AA0A7`. Use IBM Plex Sans for controls and IBM Plex Mono for the timer. Start from the reference's 4 px spacing increments, 3 px control radius, 6 px panel radius and 36 px toolbar. Keep hit targets usable at larger UI scales.
+
+| Blue | Purple | Pink | Red | Orange | Yellow | Green | Graphite |
+|---|---|---|---|---|---|---|---|
+| `#3478F6` | `#9B59D0` | `#E0569E` | `#E5484D` | `#F08C2C` | `#E7B416` | `#3FA94F` | `#8E8E93` |
+
+**Accent and background are independent.** Offer Theme, desktop accent where available, the eight presets and custom `#RRGGBB`. Preserve the distinction between a default and a deliberate choice. Blackbird's Theme accent is amber `#F59E0B`. The separate Dark and macOS appearances keep their own blue until overridden. High contrast keeps its own palette.
+
+**Background choices.** Theme’s own, Neutral, Blue 220°, Violet 265°, Green 145°, Teal 180°, Red 0° and Brown 28°. In eligible dark themes, compute grey as the mean of the original RGB channels multiplied by 0.45 for backgrounds and 1.0 for borders. Neutral stops there. For a hue, take its fully saturated RGB at 50% lightness, subtract its channel mean, then multiply by `1.5 × min(0.25 × grey, 2/255)` and add grey. Clamp each normalized channel and preserve alpha. Skip light themes, high contrast and Theme’s own. Never tint captured pixels, thumbnails, text or the accent itself.
+
+## Implementation approach
+
+- **Rust workspace.** Keep GPUI views and the application event loop in the desktop crate. Put session state, geometry, presets and capability negotiation in a headless core. Isolate native platform adapters, media processing and recording storage behind small interfaces. Test with generated frames and clocks. Evaluate xxplorer's pinned `gpui-pre` and `gpui-pre-platform` 0.3.5 pair on all targets before adopting it. Keep the app independent of xxplorer's file-manager patches.
+- **One session owner.** Tray, shortcuts and GPUI dispatch the same commands. Move through Idle → Selecting → Countdown → Recording ⇄ Paused → Finalizing → Idle. Screenshots take a short path from selection to save or copy. Cancellation releases grants and buffers. Failed finalization hands the file to recovery. Export jobs have their own queue.
+- **Media path.** Native capture → timestamped frame → crop, scale and color conversion → encoder → muxer → recoverable local file. Pass owned surface handles with explicit release and synchronization. Prefer GPU-resident frames when both ends agree on formats and modifiers. Keep a measured, bounded CPU copy path. Throttle preview independently.
+- **Audio path.** Timestamp microphone and playback separately against a monotonic session clock, resample to 48 kHz, compensate for clock drift, and mix or retain tracks. Subtract paused intervals from every stream. Never block a capture callback on disk, the UI or an export.
+- **Encoding.** Prototype FFmpeg libraries behind a Rust adapter for conversion, encoding, muxing and export. Use native VideoToolbox sessions where needed to verify hardware selection. Keep unsafe calls and buffer ownership local to adapters. Test packaged builds independently of the host's FFmpeg installation.
+
+## Epics and stories
+
+### E01 · Prove the capture path — M0
+
+- [ ] **E01.1** As a developer, I can build a minimal GPUI capture bar on Linux and Apple Silicon. A clean checkout builds independently and opens, hides and reopens without creating a second process.
+- [ ] **E01.2** As a developer, I can run a repeatable 60-second window capture on each machine. Save a playable clip and report negotiated pixel format, frame timestamps, copies, selected adapter, encoder and drops. Exercise the copy fallback explicitly.
+- [ ] **E01.3** As a tester, I can replay synthetic frames, a moving clock and synchronized audio clicks without desktop permissions. The same fixture tests frame order, pause gaps, drift and truncated output in CI.
+
+### E02 · GPUI controls and appearance — M0–M1
+
+- [ ] **E02.1** As a user, I can switch capture mode, source and audio from the compact bar. Keyboard focus follows the visual order, Escape cancels selection and Enter confirms the displayed action.
+- [ ] **E02.2** As a user, I can change accent and tint separately and see all open windows update immediately. Persist choices across restarts, support reset, and compare each swatch and tint against the reference with automated RGB tests.
+- [ ] **E02.3** As a low-vision user, I can follow system appearance, choose light, dark or high contrast, enlarge controls and reduce motion. Test keyboard-only operation, accessible names and visible focus. Distinguish idle, recording, paused and error by icon and text even with a red accent.
+
+### E03 · Tray, shortcuts and session control — M1
+
+- [ ] **E03.1** As a user, I can start a screenshot or recording directly from the tray, reuse the last valid source, open Recents or quit. Implement Linux StatusNotifierItem and a visible fallback when the desktop has no tray host. Offer opt-in launch at login.
+- [ ] **E03.2** As a frequent user, I can rebind screenshot, start/stop, pause/resume and mic mute. Detect conflicts and rejected [GlobalShortcuts portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.GlobalShortcuts.html) bindings. Keep controls reachable when global shortcuts are unavailable.
+- [ ] **E03.3** As a presenter, I can start immediately or after 3, 5 or 10 seconds, pause, resume and stop from any control. Repeated commands never start two writers. Quit during capture offers to finalize or keep recording. Hide controls from output where supported and offer an off-source placement otherwise.
+
+### E04 · Linux capture and selection — M0–M1 and M3
+
+- [ ] **E04.1** As a Wayland user, I can authorize a display or window via the [ScreenCast portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.ScreenCast.html) and PipeWire. Use the [Screenshot portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Screenshot.html) or one approved stream frame for stills. Cancellation, revoked access and stale restore tokens return to a useful picker.
+- [ ] **E04.2** As a user, I can drag, resize, nudge and reuse a pixel-accurate region inside an approved source. Show dimensions and magnification. Test rotated displays, negative origins, fractional scaling and odd crop sizes. Pad encoder alignment without including an extra strip of desktop.
+- [ ] **E04.3** As a user, I can include or hide the cursor when supported. Handle embedded and metadata cursors without drawing twice. On source loss, stop and preserve the clip. Never substitute another display silently.
+- [ ] **E04.4** As a Linux user, I can see which modes my desktop supports. Extend the Plasma tests to GNOME Wayland and an X11 session in M3. Add a native X11 fallback where portals cannot supply the required source. Explain unavailable modes in place.
+
+### E05 · Screenshots and clipboard — M1
+
+- [ ] **E05.1** As a user, I can copy, save or do both in a single capture. Default to lossless PNG, remember the destination and offer JPEG, WebP and AVIF. Validate dimensions, transparency where supported, clipboard paste and color using known fixtures.
+- [ ] **E05.2** As a user, I can take a delayed shot of an open menu without including the capture bar. Show a dismissible preview with Copy, Save As, Edit and Reveal. A clipboard-only capture leaves no permanent Snapctl history or thumbnail.
+- [ ] **E05.3** As a user, I can choose a folder and filename template. Two shots in the same second get distinct names. If a destination becomes unwritable, retain the image while I choose another folder.
+
+### E06 · Hardware recording and quality — M1
+
+- [ ] **E06.1** As a user, I can choose Auto, a named GPU or Software and see the actual path before recording. On this workstation prefer the 9070 XT. Probe a short encode for each requested codec, profile, bit depth, size and frame rate. Invalidate cached results after driver, device or build changes.
+- [ ] **E06.2** As a user, I can choose source size, 1080p, 1440p or 4K, 24/30/60 fps, and quality or target bitrate. Offer Compatible, Balanced and Small file presets. Estimate file size and warn about unavailable combinations before starting.
+- [ ] **E06.3** As a user, I can record while the desktop is busy. Negotiate [PipeWire DMA-BUFs](https://docs.pipewire.org/devel/page_dma_buf.html) and VA-API import, test both GPUs as the display owner, and report any staging copies. Bound queues, drop late video before audio and surface sustained overload.
+- [ ] **E06.4** As a user, I can decide whether to allow software fallback. Show the revised CPU cost and format before starting. If the encoder fails mid-session, preserve completed segments and offer a new recording with compatible settings.
+
+### E07 · Microphone and system sound — M1
+
+- [ ] **E07.1** As a narrator, I can choose Off, Follow default or a named input from a live device list. Display a test meter, gain, mute and clipping warning. Restore a named device by persistent identity and distinguish two identical model names.
+- [ ] **E07.2** As a user, I can record silence, mic only, system audio only or both. Select the playback source separately, preview levels and exclude app sounds where possible. Start with both sources off and show active audio sources throughout recording.
+- [ ] **E07.3** As an editor, I can save a mix or separate tracks in supported containers. Verify channel mapping, track labels and sync after repeated pauses. A disconnected pinned mic produces a warning and silence until I reconnect or choose another input.
+
+### E08 · Reliable files and local history — M1 and M3
+
+- [ ] **E08.1** As a user, I can recover an interrupted recording. Write short keyframe-aligned Matroska segments and an atomic session manifest in a private directory. On normal stop, remux into the requested compatible container, verify playback and then retire the segments. On restart, verify playable segments and offer Recover or Discard. Kill the writer during a segment and recover through the previous completed segment.
+- [ ] **E08.2** As a user, I get a free-space estimate and a low-space warning. Reserve room to finalize, stop safely on disk pressure, and retain recoverable data after an unplugged drive, sleep or write error. Publish final files without overwriting existing ones.
+- [ ] **E08.3** As a user, I can browse, play, rename, reveal, re-export or trash recent captures. Handle externally moved files. Clearing history removes cached previews and entries without deleting originals. Offer a history-off mode.
+
+### E09 · Apple Silicon and menu bar — M0 and M2
+
+- [ ] **E09.1** As a developer, I can build and test on the M1 over the local Wi-Fi using an authorized Git or SSH connection. Keep test recordings on the Mac, transfer only fixtures and diagnostic summaries by default, and run interactive tests in the logged-in desktop session. Disconnecting Wi-Fi must not interrupt capture.
+- [ ] **E09.2** As a Mac user, I can start from an NSStatusItem, grant screen and microphone access independently, and capture via [ScreenCaptureKit](https://developer.apple.com/documentation/screencapturekit/capturing-screen-content-in-macos). Test a Retina display, an external monitor, Spaces, app exclusion, denied access and relaunch.
+- [ ] **E09.3** As a Mac user, I can select a Core Audio input and independently include supported system audio. Feed compatible pixel buffers to VideoToolbox, verify [actual hardware use](https://developer.apple.com/documentation/videotoolbox/kvtcompressionpropertykey_usinghardwareacceleratedvideoencoder) for H.264 and HEVC, and offer offline software AV1 when hardware encoding is unavailable.
+
+### E10 · Modern codecs and animated exports — M3
+
+- [ ] **E10.1** As a user, I can choose a destination preset and see valid codec, container and audio combinations. Label each option Hardware, Software, Export only or Unavailable with a reason. Recheck the [FFmpeg encoder set](https://ffmpeg.org/ffmpeg-codecs.html), native APIs and packaged libraries at each release.
+- [ ] **E10.2** As a user, I can trim a recording, crop, resize, change frame rate, adjust quality and remove audio. Remux compatible streams without quality loss. Explain when accurate cuts or effects require re-encoding. Show progress, cancel and retry without altering the master.
+- [ ] **E10.3** As a user sharing a short demonstration, I can export a selected range as an animated GIF. Preview width, fps, loop count, estimated size and dithering. Generate a palette from the trimmed clip and verify timing with a decoder.
+- [ ] **E10.4** As a user, I can export the same range as an [animated AVIF sequence](https://github.com/AOMediaCodec/libavif/wiki/Sequences) with quality, speed, timing and loop controls. Distinguish still AVIF from animated AVIF in the picker. Preview actual decoded frames and flag viewers that may show only the first frame.
+- [ ] **E10.5** As a user, I can queue multiple exports while keeping the original. Pause or throttle jobs when recording starts. Cancel removes partial outputs only. A failed export can be retried after restart.
+
+| Use | Planned formats | Acceptance rule |
+|---|---|---|
+| Compatible video | MP4 with H.264 + AAC | First default. Verify seeking, duration and playback in native players. |
+| Efficient video | HEVC in MP4/MOV with AAC, AV1 in WebM/MKV with Opus or MP4 with AAC | Test 8-bit and supported 10-bit paths independently. Offer live encoding only after a successful probe. |
+| Open web video | VP9 or AV1 + Opus in WebM | Provide software export when real-time encoding cannot keep pace. |
+| Editing and archives | ProRes + PCM in MOV, FFV1 + FLAC in MKV | Offline presets. Warn about file size. Verify multiple tracks when offered. |
+| Screenshots | PNG, JPEG, WebP, AVIF, optional JPEG XL | Verify pixel dimensions, color tags, alpha and lossless round trips where applicable. |
+| Short loops | GIF and animated AVIF, optional animated WebP | Explicitly omit audio. Decode the two-second 10 fps fixture into 20 distinct moving frames at 320×180 and check duration and repeat metadata. |
+
+Maintain an extensible format registry. Evaluate emerging codecs such as VVC/H.266 as optional offline exports when a distributable encoder, muxer and independent decoder pass the suite. Track encoding and decoding separately. Treat 10-bit and HDR as separate capabilities. Default to tagged SDR. Test HDR-to-SDR tone mapping independently. Enable HDR export only after verifying source metadata, transfer function, gamut and 10-bit output end to end.
+
+### E11 · Markup and privacy — M3
+
+- [ ] **E11.1** As a support engineer, I can crop, draw arrows, add text, highlight, number steps and undo edits before copying or saving a screenshot. Keep the original unchanged unless I explicitly replace it.
+- [ ] **E11.2** As a user sharing sensitive material, I can apply opaque redactions and export a flattened copy with no underlying pixels, edit layers, embedded original or original thumbnail. Warn when an unredacted master is still present.
+- [ ] **E11.3** As a presenter, I can preview fixed privacy masks that apply before recording or replay buffering. Test with a moving secret behind the mask. Pause if a source resize invalidates mask placement. Keep recordings local and omit window titles, paths and captured content from diagnostics by default.
+
+### E12 · Performance, packaging and release — M3
+
+- [ ] **E12.1** As a developer, I can run the benchmark suite below from a clean build. Save per-platform results and compare them with the previous release. Investigate regressions before advertising a preset.
+- [ ] **E12.2** As a user, I can install a Linux package and a signed, notarized arm64 macOS app without a development toolchain. Verify install, upgrade, uninstall, permissions and codec availability on clean machines. Evaluate Flatpak separately for portal and GPU access.
+- [ ] **E12.3** As a maintainer, I can reproduce the shipped dependency set. Record Rust, GPUI, media build flags and licenses, review [FFmpeg redistribution requirements](https://ffmpeg.org/legal.html) and codec distribution terms, and include notices. Choose an executable name that avoids colliding with [Canonical's snapctl](https://snapcraft.io/docs/how-to-guides/snap-development/use-snapctl/).
+- [ ] **E12.4** As a user, I can copy a sanitized diagnostics report showing OS, graphics adapter, encoder, negotiated formats, drops and error reasons. Preview the report before sharing. No automatic uploads.
+
+### E13 · Windows support — M4
+
+- [ ] **E13.1** As a Windows user, I can capture a window or display through [Windows.Graphics.Capture](https://learn.microsoft.com/en-us/windows/apps/develop/media-authoring-processing/screen-capture), crop a region and operate from the notification area or registered hotkeys. Verify mixed DPI, display changes and source closure.
+- [ ] **E13.2** As a user, I can select WASAPI microphone and loopback devices. Evaluate D3D11 surfaces with Media Foundation and available AMF, NVENC or Quick Sync encoders. Run the same selection, fallback, pause and drift tests.
+- [ ] **E13.3** As a user, I can install a signed Windows build and use the same presets, themes, recovery workflow and exports. Publish the tested GPU and codec matrix with the release.
+
+### E14 · Additional recorder features — later
+
+- [ ] **E14.1 · Instant replay.** As a user, I can opt into a bounded 15/30/60-second replay buffer, see when it is active and save the last interval with synchronized audio. Stopping clears unsaved buffers.
+- [ ] **E14.2 · Webcam.** As a presenter, I can select a camera, preview a movable picture-in-picture overlay and toggle it while recording. Camera denial or disconnect leaves screen recording operational.
+- [ ] **E14.3 · Tutorial aids.** As a trainer, I can enable cursor emphasis, click rings and temporary drawing. Offer shortcut hints only where supported, with ordinary typed text excluded.
+- [ ] **E14.4 · Timed capture.** As a user, I can stop after a duration or file-size limit and save reusable profiles for tutorials, meetings and bug reports. Show the active limit and warn before stopping.
+- [ ] **E14.5 · Audio cleanup.** As a narrator, I can preview noise suppression, a limiter and automatic playback ducking. Bypass effects per source and measure their added latency.
+
+## Proposed release tests
+
+These targets are planning assumptions. Establish baselines in M0, publish measured results per machine and revise any unrealistic target explicitly.
+
+| Test | Method | Initial pass criterion |
+|---|---|---|
+| Responsiveness | 30 warm activations with permissions granted, excluding time in the OS picker | p95 under 150 ms to show controls and under 500 ms from confirmation to first captured frame, excluding countdown |
+| Idle tray | Five minutes with all windows hidden and no replay | Under 1% of one CPU core on average, no active capture streams or periodic preview rendering |
+| Sustained recording | 30 minutes of continuous motion, scrolling text and audio, at 1080p60 on both machines and 4K60 on the 9070 XT | Under 0.1% recorder-induced frame loss, no audio gaps, p95 control response under 100 ms. Qualify 4K on the Mac separately. |
+| Sync and memory | One-hour run with timed flashes and clicks, ten pauses, a device change and an export queued | Absolute A/V offset at most 50 ms at start and end. Bounded queues, no steady memory growth after warm-up. |
+| Recovery | Terminate the writer, simulate full storage and unplug a destination during separate tests | No overwritten files. Recover through the last complete segment with a target of at most five seconds lost on process termination. |
+| Fidelity | Compare a text grid, color bars and cursor positions at fractional scale and Retina resolution | Pixel-exact lossless crops in the same color space, legible text, correct range tags, no leaked outside pixels or unrequested controls |
+
+Record CPU load, resident memory, GPU video-engine usage where available, frame latency, encoder queue depth, transfer counts, bitrate and output size alongside every run. Distinguish unchanged source frames from frames the recorder dropped. Compare a hardware run with a software run on the same fixture.
+
+**Definition of done.** Run formatting, Clippy and workspace tests in CI. Exercise real permission prompts, tray behavior and hardware encoding on each target desktop. Decode representative outputs with a second implementation or native player, attach the benchmark summary and document any capability that remains unavailable.
