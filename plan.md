@@ -24,7 +24,7 @@ Start the Mac experiments during M0 so Linux-specific assumptions do not become 
 | Target | What is known | What still needs proof |
 |---|---|---|
 | CachyOS, RX 9070 XT | Mesa 26.3.1, FFmpeg n9.1 and VA-API successfully encoded synthetic frames on the discrete GPU. The Radeon 610M is also present. | Actual compositor buffers, cross-GPU transfers, live audio, sustained frame rate and power use. |
-| M1 MacBook Pro on local Wi-Fi | Development target supplied by the owner. No Mac tests have run yet. | Record the macOS and Xcode versions, supported capture APIs, actual hardware encoders and thermal behavior on battery and mains. |
+| M1 MacBook Pro on local Wi-Fi | M1 Max, macOS 26.6.2, Xcode 27.3. Native GPUI lifecycle smoke test passed over SSH. | Verify live capture, hardware encoding and thermal behavior on battery and mains. |
 | Windows | Future target. | Identify a test PC, establish a supported OS floor and benchmark its graphics driver. |
 
 On this Linux host, the 9070 XT currently resolves to `/dev/dri/by-path/pci-0000:03:00.0-render` and the 610M to `pci-0000:17:00.0-render`. Discover these at runtime. Never assume that the first render node is the intended encoder.
@@ -70,7 +70,7 @@ Use the current local `xcalibur` working tree as the visual reference. The live 
 
 ### E01 · Prove the capture path — M0
 
-- [ ] **E01.1** As a developer, I can build a minimal GPUI capture bar on Linux and Apple Silicon. A clean checkout builds independently and opens, hides and reopens without creating a second process.
+- [x] **E01.1** As a developer, I can build a minimal GPUI capture bar on Linux and Apple Silicon. A clean checkout builds independently and opens, hides and reopens without creating a second process.
 - [ ] **E01.2** As a developer, I can run a repeatable 60-second window capture on each machine. Save a playable clip and report negotiated pixel format, frame timestamps, copies, selected adapter, encoder and drops. Exercise the copy fallback explicitly.
 - [ ] **E01.3** As a tester, I can replay synthetic frames, a moving clock and synchronized audio clicks without desktop permissions. The same fixture tests frame order, pause gaps, drift and truncated output in CI.
 

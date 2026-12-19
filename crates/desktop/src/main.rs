@@ -1,0 +1,68 @@
+mod bar;
+
+use bar::CaptureBar;
+use gpui::{App, Bounds, QuitMode, WindowBounds, WindowOptions, prelude::*, px, size};
+use std::time::Duration;
+
+fn show(cx: &mut App) {
+    if let Some(bar) = cx.windows().first() {
+        bar.update(cx, |_, window, _| window.activate_window())
+            .unwrap();
+    } else {
+        let dimensions = size(px(560.), px(164.));
+        let bounds = Bounds::centered(None, dimensions, cx);
+        cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(dimensions),
+                app_id: Some("io.github.s4njee.snapctl".into()),
+                ..Default::default()
+            },
+            |window, cx| {
+                window.set_window_title("Snapctl");
+                cx.new(|_| CaptureBar)
+            },
+        )
+        .expect("open capture bar");
+    }
+    cx.activate(true);
+}
+
+fn main() {
+    let smoke = std::env::args().nth(1).as_deref() == Some("--smoke-test");
+    let app = gpui_platform::application();
+    app.on_reopen(show);
+    app.run(move |cx| {
+        cx.set_quit_mode(if smoke {
+            QuitMode::Explicit
+        } else {
+            QuitMode::LastWindowClosed
+        });
+        show(cx);
+        if smoke {
+            cx.spawn(async move |cx| {
+                for step in 0..3 {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(650))
+                        .await;
+                    cx.update(|cx| match step {
+                        0 => cx.windows()[0]
+                            .update(cx, |_, window, _| window.remove_window())
+                            .unwrap(),
+                        1 => {
+                            assert!(cx.windows().is_empty());
+                            show(cx);
+                            show(cx);
+                        }
+                        _ => {
+                            assert_eq!(cx.windows().len(), 1);
+                            println!("Snapctl lifecycle passed (pid {})", std::process::id());
+                            cx.quit();
+                        }
+                    });
+                }
+            })
+            .detach();
+        }
+    });
+}

@@ -1,0 +1,9 @@
+[package]
+name = "snapctl-desktop"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow = "1"
+gpui = { package = "gpui-pre", version = "=0.3.5" }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.5", features = ["wayland", "x11", "runtime_shaders"] }
