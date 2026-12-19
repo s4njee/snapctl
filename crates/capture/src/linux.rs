@@ -1,12 +1,12 @@
 use crate::{
-    Audio, Request, Source,
+    Audio, CaptureOutcome, LinuxOptions, Request, Source,
     audio::{AudioDevices, AudioInventory, gain_multiplier},
     session_control::{CaptureCancelled, Phase, SessionControl},
 };
 use anyhow::{Context, Result, bail, ensure};
 use ashpd::desktop::{
     PersistMode, ResponseError,
-    screencast::{Screencast, SelectSourcesOptions, SourceType},
+    screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType},
 };
 use futures_lite::{StreamExt, future};
 use gst::prelude::*;
@@ -23,7 +23,7 @@ use std::{
 /// An in-memory grant. The portal can invalidate it at any time.
 #[derive(Default)]
 pub struct PreviousSource {
-    grant: Option<(Source, String)>,
+    grant: Option<(Source, Option<CursorMode>, String)>,
 }
 
 impl PreviousSource {
@@ -32,14 +32,14 @@ impl PreviousSource {
     }
 }
 
-pub fn capture(
-    request: Request,
-    path: &Path,
-    previous: Option<&mut PreviousSource>,
-    devices: AudioDevices,
-    control: Option<SessionControl>,
-) -> Result<()> {
+pub fn capture(request: Request, path: &Path, options: LinuxOptions<'_>) -> Result<CaptureOutcome> {
     gst::init()?;
+    let LinuxOptions {
+        previous,
+        devices,
+        control,
+        include_cursor,
+    } = options;
     let audio = Inputs::resolve(request, devices)?;
     if let Source::XWindow(id) = request.source {
         ensure!(id != 0, "expected a specific X11 window");
@@ -47,14 +47,21 @@ pub fn capture(
             request,
             path,
             &format!(
-                "ximagesrc xid={id} show-pointer=false use-damage=false name=source ! video/x-raw,framerate=30/1"
+                "ximagesrc xid={id} show-pointer={include_cursor} use-damage=false name=source ! video/x-raw,framerate=30/1"
             ),
             &AtomicBool::new(false),
             &audio,
             control.as_ref(),
         );
     }
-    future::block_on(portal_capture(request, path, previous, audio, control))
+    future::block_on(portal_capture(
+        request,
+        path,
+        previous,
+        audio,
+        control,
+        include_cursor,
+    ))
 }
 
 async fn portal_capture(
@@ -63,7 +70,8 @@ async fn portal_capture(
     mut previous: Option<&mut PreviousSource>,
     audio: Inputs,
     control: Option<SessionControl>,
-) -> Result<()> {
+    include_cursor: bool,
+) -> Result<CaptureOutcome> {
     let portal = Screencast::new()
         .await
         .context("Open the desktop screen-sharing service")?;
@@ -76,18 +84,45 @@ async fn portal_capture(
         portal.available_source_types().await?.contains(kind),
         "This desktop picker does not offer {kind:?} capture"
     );
+    let cursor = if portal.version() >= 2 {
+        let modes = portal.available_cursor_modes().await?;
+        Some(if include_cursor {
+            ensure!(
+                modes.contains(CursorMode::Embedded),
+                "This desktop cannot embed the cursor in a recording"
+            );
+            CursorMode::Embedded
+        } else if modes.contains(CursorMode::Hidden) {
+            CursorMode::Hidden
+        } else {
+            ensure!(
+                modes.contains(CursorMode::Metadata),
+                "This desktop cannot capture with the cursor hidden"
+            );
+            // Metadata does not change the shared pixels. The encoder never
+            // composites the separate cursor, so it stays out of the file.
+            CursorMode::Metadata
+        })
+    } else {
+        ensure!(
+            !include_cursor,
+            "This desktop picker does not offer cursor selection"
+        );
+        None
+    };
     let remember = portal.version() >= 4 && previous.is_some();
     // Restore tokens are single-use. Retain a grant only for the source type that created it.
     let mut token = previous
         .as_mut()
         .and_then(|previous| previous.grant.take())
-        .filter(|(source, _)| *source == request.source)
-        .map(|(_, token)| token);
+        .filter(|(source, saved_cursor, _)| *source == request.source && *saved_cursor == cursor)
+        .map(|(_, _, token)| token);
     loop {
         let session = portal.create_session(Default::default()).await?;
         let mut options = SelectSourcesOptions::default()
             .set_sources(Some(kind.into()))
-            .set_multiple(false);
+            .set_multiple(false)
+            .set_cursor_mode(cursor);
         if portal.version() >= 4 {
             options = options
                 .set_persist_mode(if remember {
@@ -172,12 +207,12 @@ async fn portal_capture(
         }
         .await;
         let _ = session.close().await;
-        if result.is_ok()
+        if matches!(result, Ok(CaptureOutcome::Complete))
             && let Some(previous) = previous
         {
             previous.grant = response
                 .restore_token()
-                .map(|token| (request.source, token.to_owned()));
+                .map(|token| (request.source, cursor, token.to_owned()));
         }
         return result;
     }
@@ -208,6 +243,17 @@ struct Pipeline(gst::Pipeline);
 impl Drop for Pipeline {
     fn drop(&mut self) {
         let _ = self.0.set_state(gst::State::Null);
+    }
+}
+
+fn drain_inputs(pipe: &gst::Pipeline) {
+    for name in ["video_ingest", "mic_ingest", "playback_ingest"] {
+        if let Some(pad) = pipe
+            .by_name(name)
+            .and_then(|queue| queue.static_pad("sink"))
+        {
+            pad.send_event(gst::event::Eos::new());
+        }
     }
 }
 
@@ -248,9 +294,9 @@ impl Inputs {
     }
 
     fn recording_chain(&self, description: &mut String) {
-        let mic = " pulsesrc name=microphone ! queue ! audioconvert ! audioresample ! audio/x-raw,rate=48000 ! volume name=mic_gain !";
-        let playback = " pulsesrc name=playback ! queue ! audioconvert ! audioresample ! audio/x-raw,rate=48000 ! volume name=playback_gain !";
-        let encode = " audioconvert ! opusenc ! queue ! mux.";
+        let mic = " pulsesrc name=microphone ! queue name=mic_ingest ! audioconvert ! audioresample ! audio/x-raw,rate=48000 ! volume name=mic_gain !";
+        let playback = " pulsesrc name=playback ! queue name=playback_ingest ! audioconvert ! audioresample ! audio/x-raw,rate=48000 ! volume name=playback_gain !";
+        let encode = " audioconvert ! identity name=audio_clock ! opusenc ! queue ! mux.";
         match (&self.microphone, &self.playback) {
             (Some(_), Some(_)) => {
                 description.push_str(" audiomixer name=audio_mix start-time-selection=first !");
@@ -274,6 +320,41 @@ impl Inputs {
     }
 }
 
+/// Both sources stay connected while paused. Remove the same pipeline
+/// running-time interval from video and PCM before either encoder sees it.
+#[derive(Default)]
+struct PauseTimeline {
+    start: Option<gst::ClockTime>,
+    resumed_at: Option<gst::ClockTime>,
+    skipped: gst::ClockTime,
+}
+
+impl PauseTimeline {
+    fn resume(&mut self, time: gst::ClockTime) {
+        if let Some(start) = self.start.take() {
+            self.skipped += time.saturating_sub(start);
+            self.resumed_at = Some(time);
+        }
+    }
+
+    fn retain(&self, buffer: &mut gst::Buffer) -> bool {
+        if self.start.is_some()
+            || self
+                .resumed_at
+                .zip(buffer.pts())
+                .is_some_and(|(resume, pts)| pts < resume)
+        {
+            return false;
+        }
+        if self.skipped != gst::ClockTime::ZERO {
+            let sample = buffer.make_mut();
+            sample.set_pts(sample.pts().map(|time| time.saturating_sub(self.skipped)));
+            sample.set_dts(sample.dts().map(|time| time.saturating_sub(self.skipped)));
+        }
+        true
+    }
+}
+
 fn run(
     req: Request,
     path: &Path,
@@ -281,10 +362,10 @@ fn run(
     revoked: &AtomicBool,
     audio: &Inputs,
     control: Option<&SessionControl>,
-) -> Result<()> {
+) -> Result<CaptureOutcome> {
     let region = req.source == Source::CenterRegion;
     let mut description = format!(
-        "{source} ! queue max-size-buffers=4 max-size-bytes=0 max-size-time=0 leaky=downstream ! "
+        "{source} ! queue name=video_ingest max-size-buffers=4 max-size-bytes=0 max-size-time=0 leaky=downstream ! "
     );
     if region {
         description.push_str("videocrop name=crop ! ");
@@ -360,8 +441,18 @@ fn run(
     let limit = if control.is_some() { None } else { req.seconds };
     let input = stats.clone();
     let src = element("source")?.static_pad("src").unwrap();
+    let timeline = Arc::new(Mutex::new(PauseTimeline::default()));
+    let video_timeline = Arc::clone(&timeline);
+    let gate = Arc::new(AtomicBool::new(false));
+    let video_gate = Arc::clone(&gate);
     src.add_probe(gst::PadProbeType::BUFFER, move |_, info| {
-        if let Some(buffer) = info.buffer() {
+        if video_gate.load(Ordering::Acquire) {
+            return gst::PadProbeReturn::Drop;
+        }
+        if let Some(buffer) = info.buffer_mut() {
+            if !video_timeline.lock().unwrap().retain(buffer) {
+                return gst::PadProbeReturn::Drop;
+            }
             let mut s = input.lock().unwrap();
             if let (Some(seconds), Some(first), Some(pts)) = (limit, s.first, buffer.pts())
                 && pts >= first + gst::ClockTime::from_seconds(seconds.into())
@@ -374,6 +465,24 @@ fn run(
         }
         gst::PadProbeReturn::Ok
     });
+    if let Some(pad) = pipe
+        .by_name("audio_clock")
+        .and_then(|element| element.static_pad("src"))
+    {
+        let audio_timeline = Arc::clone(&timeline);
+        let audio_gate = Arc::clone(&gate);
+        pad.add_probe(gst::PadProbeType::BUFFER, move |_, info| {
+            if audio_gate.load(Ordering::Acquire) {
+                return gst::PadProbeReturn::Drop;
+            }
+            if let Some(buffer) = info.buffer_mut()
+                && !audio_timeline.lock().unwrap().retain(buffer)
+            {
+                return gst::PadProbeReturn::Drop;
+            }
+            gst::PadProbeReturn::Ok
+        });
+    }
     if req.seconds.is_some() {
         let enc = element("encoder")?;
         let factory = enc.factory().unwrap();
@@ -415,18 +524,17 @@ fn run(
     let mut first_frame = None;
     let mut stopping = None;
     let mut paused = false;
+    let mut source_ended = false;
     loop {
-        ensure!(
-            !revoked.load(Ordering::Acquire),
-            "Screen sharing ended. Choose a source again."
-        );
+        let mut lost = revoked.load(Ordering::Acquire);
         if let Some(msg) = bus.timed_pop(gst::ClockTime::from_mseconds(25)) {
             match msg.view() {
-                gst::MessageView::Eos(_) => break,
+                gst::MessageView::Eos(_) => {
+                    source_ended |= req.seconds.is_some() && stopping.is_none();
+                    break;
+                }
                 gst::MessageView::Error(e) if e.src().is_some_and(|src| src.name() == "source") => {
-                    return Err(e.error()).context(
-                        "The selected source ended. Open the picker to choose a source again.",
-                    );
+                    lost = true;
                 }
                 gst::MessageView::Error(e) => bail!(
                     "{}: {}",
@@ -441,10 +549,24 @@ fn run(
             if let Some(control) = control {
                 control.set_phase(Phase::Recording);
             }
-            println!(
-                "source_caps={}",
-                src.current_caps().context("missing negotiated format")?
+            if let Some(caps) = src.current_caps() {
+                println!("source_caps={caps}");
+            }
+        }
+        if lost && !source_ended {
+            ensure!(
+                req.seconds.is_some() && first_frame.is_some(),
+                "The selected source ended. Open the picker to choose a source again."
             );
+            source_ended = true;
+            if let Some(control) = control {
+                control.set_phase(Phase::Finalizing);
+            }
+            gate.store(true, Ordering::Release);
+            // The source may have stopped its streaming thread without an
+            // EOS. Drain the queues downstream of every live input directly.
+            drain_inputs(pipe);
+            stopping.get_or_insert_with(Instant::now);
         }
         if let Some(end) = stopping {
             ensure!(
@@ -457,15 +579,21 @@ fn run(
             if control.stopped() && first_frame.is_none() {
                 return Err(CaptureCancelled.into());
             }
-            if first_frame.is_some() && !control.stopped() && paused != control.wants_pause() {
-                paused = control.wants_pause();
-                let (state, phase) = if paused {
-                    (gst::State::Paused, Phase::Paused)
+            let wants_pause = control.wants_pause();
+            if first_frame.is_some()
+                && !control.stopped()
+                && paused != wants_pause
+                && let Some(time) = pipe.current_running_time()
+            {
+                paused = wants_pause;
+                let mut timeline = timeline.lock().unwrap();
+                if paused {
+                    timeline.start = Some(time);
+                    control.set_phase(Phase::Paused);
                 } else {
-                    (gst::State::Playing, Phase::Recording)
-                };
-                pipe.set_state(state)?;
-                control.set_phase(phase);
+                    timeline.resume(time);
+                    control.set_phase(Phase::Recording);
+                }
             }
         }
         let time_limit = limit
@@ -475,13 +603,8 @@ fn run(
             if let Some(control) = control {
                 control.set_phase(Phase::Finalizing);
             }
-            if paused {
-                pipe.set_state(gst::State::Playing)?;
-            }
-            ensure!(
-                pipe.send_event(gst::event::Eos::new()),
-                "could not finalize capture"
-            );
+            gate.store(true, Ordering::Release);
+            drain_inputs(pipe);
             stopping = Some(Instant::now());
         } else if first_frame.is_none() {
             ensure!(
@@ -504,12 +627,43 @@ fn run(
             start.elapsed().as_secs_f64()
         );
     }
-    Ok(())
+    Ok(if source_ended {
+        CaptureOutcome::SourceEnded
+    } else {
+        CaptureOutcome::Complete
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_streams_skip_the_same_pause_intervals() -> Result<()> {
+        gst::init()?;
+        let ms = gst::ClockTime::from_mseconds;
+        let mut clock = PauseTimeline::default();
+        let mut audio = gst::Buffer::new();
+        let mut video = gst::Buffer::new();
+        clock.start = Some(ms(1000));
+        audio.make_mut().set_pts(ms(1010));
+        assert!(!clock.retain(&mut audio));
+        clock.resume(ms(3000));
+        video.make_mut().set_pts(ms(2999));
+        assert!(!clock.retain(&mut video));
+        video.make_mut().set_pts(ms(3020));
+        audio.make_mut().set_pts(ms(3010));
+        assert!(clock.retain(&mut video));
+        assert!(clock.retain(&mut audio));
+        assert_eq!(video.pts(), Some(ms(1020)));
+        assert_eq!(audio.pts(), Some(ms(1010)));
+        clock.start = Some(ms(4000));
+        clock.resume(ms(4500));
+        video.make_mut().set_pts(ms(4520));
+        assert!(clock.retain(&mut video));
+        assert_eq!(video.pts(), Some(ms(2020)));
+        Ok(())
+    }
 
     #[test]
     fn screenshot_crops_the_approved_frame() -> Result<()> {
@@ -543,7 +697,11 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("fresh.png");
         let mut previous = PreviousSource {
-            grant: Some((Source::Window, "deadline-expired-probe-token".into())),
+            grant: Some((
+                Source::Window,
+                Some(CursorMode::Hidden),
+                "deadline-expired-probe-token".into(),
+            )),
         };
         Request {
             source: Source::Window,
@@ -551,7 +709,13 @@ mod tests {
             audio: Audio::Off,
             force_copy: false,
         }
-        .capture_linux(&path, Some(&mut previous), AudioDevices::default(), None)?;
+        .capture_linux(
+            &path,
+            LinuxOptions {
+                previous: Some(&mut previous),
+                ..Default::default()
+            },
+        )?;
         assert!(std::fs::read(path)?.starts_with(b"\x89PNG\r\n\x1a\n"));
         Ok(())
     }

@@ -13,6 +13,21 @@ pub use linux::PreviousSource;
 #[cfg(target_os = "linux")]
 pub mod session_control;
 
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+pub struct LinuxOptions<'a> {
+    pub previous: Option<&'a mut PreviousSource>,
+    pub devices: audio::AudioDevices,
+    pub control: Option<session_control::SessionControl>,
+    pub include_cursor: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaptureOutcome {
+    Complete,
+    SourceEnded,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
     Window,
@@ -56,7 +71,8 @@ impl Request {
     pub fn capture(self, output: &Path) -> Result<()> {
         #[cfg(target_os = "linux")]
         {
-            self.capture_linux(output, None, audio::AudioDevices::default(), None)
+            self.capture_linux(output, LinuxOptions::default())
+                .map(|_| ())
         }
         #[cfg(target_os = "macos")]
         {
@@ -67,19 +83,11 @@ impl Request {
     }
 
     #[cfg(target_os = "linux")]
-    pub fn capture_linux(
-        self,
-        output: &Path,
-        previous: Option<&mut PreviousSource>,
-        devices: audio::AudioDevices,
-        control: Option<session_control::SessionControl>,
-    ) -> Result<()> {
-        self.publish(output, |stage| {
-            linux::capture(self, stage, previous, devices, control)
-        })
+    pub fn capture_linux(self, output: &Path, options: LinuxOptions<'_>) -> Result<CaptureOutcome> {
+        self.publish(output, |stage| linux::capture(self, stage, options))
     }
 
-    fn publish(self, output: &Path, capture: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
+    fn publish<T>(self, output: &Path, capture: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
         ensure!(
             self.seconds.is_none_or(|s| (1..=3600).contains(&s)),
             "duration must be 1–3600 seconds"
@@ -94,11 +102,11 @@ impl Request {
             .tempdir_in(parent)
             .context("create capture directory")?;
         let stage = dir.path().join(format!("clip.{}", self.extension()));
-        capture(&stage)?;
+        let result = capture(&stage)?;
         ensure!(stage.metadata()?.len() > 0, "empty capture");
         // Publish on the same filesystem, without replacing a file created while recording.
         std::fs::hard_link(&stage, output).context("publish capture")?;
-        Ok(())
+        Ok(result)
     }
 
     #[cfg(target_os = "macos")]

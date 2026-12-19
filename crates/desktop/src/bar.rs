@@ -4,8 +4,10 @@ use gpui::{
     prelude::*, px, rgb,
 };
 #[cfg(target_os = "linux")]
+use snapctl_capture::LinuxOptions;
+#[cfg(target_os = "linux")]
 use snapctl_capture::session_control::{CaptureCancelled, Phase, SessionControl};
-use snapctl_capture::{Audio, Request, Source};
+use snapctl_capture::{Audio, CaptureOutcome, Request, Source};
 use std::{path::PathBuf, time::SystemTime};
 
 const ACCENT: u32 = 0xe5484d;
@@ -22,6 +24,8 @@ enum Control {
     Hide,
     #[cfg(target_os = "linux")]
     Delay,
+    #[cfg(target_os = "linux")]
+    Cursor,
     Display,
     Window,
     Region,
@@ -45,6 +49,8 @@ const CONTROLS: &[Control] = &[
     Hide,
     #[cfg(target_os = "linux")]
     Delay,
+    #[cfg(target_os = "linux")]
+    Cursor,
     Display,
     Window,
     Region,
@@ -65,6 +71,8 @@ struct Choices {
     recording: bool,
     sources: [Source; 2],
     audio: Audio,
+    #[cfg(target_os = "linux")]
+    include_cursor: bool,
 }
 
 impl Default for Choices {
@@ -73,6 +81,8 @@ impl Default for Choices {
             recording: false,
             sources: [Source::Window; 2],
             audio: Audio::Off,
+            #[cfg(target_os = "linux")]
+            include_cursor: false,
         }
     }
 }
@@ -104,6 +114,8 @@ impl Choices {
             System => self.audio = Audio::System,
             #[cfg(target_os = "linux")]
             Both => self.audio = Audio::Both,
+            #[cfg(target_os = "linux")]
+            Cursor => self.include_cursor = !self.include_cursor,
             #[cfg(target_os = "linux")]
             Input | Delay | Pause => (),
             Hide | Start => (),
@@ -343,6 +355,8 @@ impl CaptureBar {
                 .devices();
             #[cfg(target_os = "linux")]
             let portal = std::sync::Arc::clone(&self.portal);
+            #[cfg(target_os = "linux")]
+            let include_cursor = self.choices.include_cursor;
             let worker = cx.background_executor().spawn(async move {
                 #[cfg(target_os = "linux")]
                 let mut previous = portal
@@ -355,7 +369,12 @@ impl CaptureBar {
                 save(
                     req,
                     #[cfg(target_os = "linux")]
-                    (devices, &mut previous, control),
+                    LinuxOptions {
+                        previous: Some(&mut previous),
+                        devices,
+                        control: Some(control),
+                        include_cursor,
+                    },
                 )
             });
             cx.spawn(async move |this, cx| {
@@ -375,7 +394,12 @@ impl CaptureBar {
                         }
                     }
                     bar.message = Some(match result {
-                        Ok(path) => format!("Saved to {}", path.display()),
+                        Ok((path, CaptureOutcome::SourceEnded)) => {
+                            format!("Source closed. Saved to {}", path.display())
+                        }
+                        Ok((path, CaptureOutcome::Complete)) => {
+                            format!("Saved to {}", path.display())
+                        }
                         Err(err) => {
                             eprintln!("{err:#}");
                             format!("{err}")
@@ -455,6 +479,16 @@ impl CaptureBar {
                 ["No delay", "Delay 3 s", "Delay 5 s", "Delay 10 s"][self.delay_index],
                 None,
                 false,
+            ),
+            #[cfg(target_os = "linux")]
+            Cursor => (
+                if self.choices.include_cursor {
+                    "Cursor on"
+                } else {
+                    "Cursor off"
+                },
+                None,
+                self.choices.include_cursor,
             ),
             #[cfg(target_os = "linux")]
             Pause => (
@@ -616,6 +650,7 @@ impl Render for CaptureBar {
                             #[cfg(target_os = "linux")]
                             {
                                 row.child(self.button(Delay, cx))
+                                    .child(self.button(Cursor, cx))
                             }
                             #[cfg(not(target_os = "linux"))]
                             {
@@ -697,12 +732,8 @@ pub fn capture_folder() -> PathBuf {
 
 fn save(
     request: Request,
-    #[cfg(target_os = "linux")] options: (
-        snapctl_capture::audio::AudioDevices,
-        &mut snapctl_capture::PreviousSource,
-        SessionControl,
-    ),
-) -> anyhow::Result<PathBuf> {
+    #[cfg(target_os = "linux")] options: LinuxOptions<'_>,
+) -> anyhow::Result<(PathBuf, CaptureOutcome)> {
     let folder = capture_folder();
     std::fs::create_dir_all(&folder)?;
     let timestamp = SystemTime::now()
@@ -710,10 +741,13 @@ fn save(
         .as_millis();
     let path = folder.join(format!("Snapctl-{timestamp}.{}", request.extension()));
     #[cfg(target_os = "linux")]
-    request.capture_linux(&path, Some(options.1), options.0, Some(options.2))?;
+    let outcome = request.capture_linux(&path, options)?;
     #[cfg(not(target_os = "linux"))]
-    request.capture(&path)?;
-    Ok(path)
+    let outcome = {
+        request.capture(&path)?;
+        CaptureOutcome::Complete
+    };
+    Ok((path, outcome))
 }
 
 /// Exercise real tab stops after the initial render and again once the audio row exists.
@@ -730,6 +764,8 @@ pub fn smoke_controls(recording: bool, window: &mut GpuiWindow, cx: &mut gpui::A
             Hide,
             #[cfg(target_os = "linux")]
             Delay,
+            #[cfg(target_os = "linux")]
+            Cursor,
             Display,
             Window,
             Region,

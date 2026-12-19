@@ -4,7 +4,7 @@ use snapctl_capture::{Audio, Request, Source};
 fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
     let path = args.next().context(
-        "usage: probe OUTPUT [--seconds N | --still] [--copy] [--display | --fixture | --xid XID]",
+        "usage: probe OUTPUT [--seconds N | --still] [--copy] [--cursor] [--display | --fixture | --xid XID]",
     )?;
     let mut req = Request {
         source: Source::Window,
@@ -13,10 +13,12 @@ fn main() -> Result<()> {
         force_copy: false,
     };
     #[cfg(target_os = "linux")]
-    let mut devices = snapctl_capture::audio::AudioDevices::default();
+    let mut options = snapctl_capture::LinuxOptions::default();
     while let Some(flag) = args.next() {
         match flag.to_str() {
             Some("--copy") => req.force_copy = true,
+            #[cfg(target_os = "linux")]
+            Some("--cursor") => options.include_cursor = true,
             Some("--still") => req.seconds = None,
             Some("--display") => req.source = Source::Display,
             Some("--mic") => req.audio = Audio::Microphone,
@@ -25,13 +27,13 @@ fn main() -> Result<()> {
             Some("--both") => req.audio = Audio::Both,
             #[cfg(target_os = "linux")]
             Some("--mic-device") => {
-                devices.microphone = Some(
+                options.devices.microphone = Some(
                     args.next()
                         .context("microphone device name")?
                         .into_string()
                         .map_err(|_| anyhow::anyhow!("Microphone names must be UTF-8"))?,
                 );
-                req.audio = if devices.playback.is_some() {
+                req.audio = if options.devices.playback.is_some() {
                     Audio::Both
                 } else {
                     Audio::Microphone
@@ -39,13 +41,13 @@ fn main() -> Result<()> {
             }
             #[cfg(target_os = "linux")]
             Some("--playback-device") => {
-                devices.playback = Some(
+                options.devices.playback = Some(
                     args.next()
                         .context("playback device name")?
                         .into_string()
                         .map_err(|_| anyhow::anyhow!("Playback names must be UTF-8"))?,
                 );
-                req.audio = if devices.microphone.is_some() {
+                req.audio = if options.devices.microphone.is_some() {
                     Audio::Both
                 } else {
                     Audio::System
@@ -76,7 +78,10 @@ fn main() -> Result<()> {
     );
     #[cfg(target_os = "linux")]
     {
-        req.capture_linux(output, None, devices, None)
+        if req.capture_linux(output, options)? == snapctl_capture::CaptureOutcome::SourceEnded {
+            eprintln!("Source closed. Saved the recording so far.");
+        }
+        Ok(())
     }
     #[cfg(not(target_os = "linux"))]
     {
