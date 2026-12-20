@@ -683,7 +683,10 @@ impl CaptureBar {
             "escape"
                 if self.busy
                     && self.control.as_ref().is_some_and(|session| {
-                        matches!(session.status().phase, Phase::Selecting | Phase::Countdown)
+                        matches!(
+                            session.status().phase,
+                            Phase::Selecting | Phase::CheckingEncoder | Phase::Countdown
+                        )
                     }) =>
             {
                 self.stop()
@@ -783,7 +786,7 @@ impl CaptureBar {
             #[cfg(target_os = "linux")]
             Start if self.control.is_some() => (
                 match self.control.as_ref().unwrap().status().phase {
-                    Phase::Selecting | Phase::Countdown => "Cancel",
+                    Phase::Selecting | Phase::CheckingEncoder | Phase::Countdown => "Cancel",
                     Phase::Recording if !self.choices.recording => "Cancel",
                     Phase::Recording | Phase::Paused => "Stop",
                     Phase::Finalizing => "Saving…",
@@ -907,6 +910,12 @@ impl Render for CaptureBar {
             match status.phase {
                 Phase::Selecting => (
                     "Choose a source in the system picker.".into(),
+                    icons::CLOCK,
+                    palette.muted,
+                    false,
+                ),
+                Phase::CheckingEncoder => (
+                    "Checking encoder…".into(),
                     icons::CLOCK,
                     palette.muted,
                     false,

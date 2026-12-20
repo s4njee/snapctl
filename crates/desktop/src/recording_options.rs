@@ -4,7 +4,9 @@ use gpui::{
     App, Bounds, Context, Div, FocusHandle, Global, KeyDownEvent, Render, Role, Stateful, Window,
     WindowBounds, WindowOptions, div, prelude::*, px, size,
 };
-use snapctl_capture::recording::{self, Codec, EncoderChoice, Gpu, Target};
+use snapctl_capture::recording::{
+    self, Codec, EncoderChoice, FrameRate, Gpu, Preset, Quality, RateControl, Resolution,
+};
 use std::{io::Write, path::PathBuf};
 
 #[derive(Default)]
@@ -64,7 +66,7 @@ pub fn open(cx: &mut App) {
         let _ = window.update(cx, |_, window, _| window.activate_window());
         return;
     }
-    let bounds = Bounds::centered(None, theme::window_size(cx, 548., 460.), cx);
+    let bounds = Bounds::centered(None, theme::window_size(cx, 580., 748.), cx);
     if let Err(error) = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -106,7 +108,11 @@ pub fn close(cx: &mut App) {
 impl Options {
     fn apply(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut recording::Settings)) {
         let settings = cx.global_mut::<Settings>();
+        let previous = settings.0.clone();
         change(&mut settings.0);
+        if previous == settings.0 {
+            return;
+        }
         self.error = settings
             .save()
             .err()
@@ -117,13 +123,16 @@ impl Options {
     fn check(&mut self, cx: &mut Context<Self>) {
         let settings = cx.global::<Settings>().0.clone();
         self.probe = None;
-        let worker = cx.background_executor().spawn(async move {
-            let devices = recording::gpus();
-            let result = recording::prepare(&settings, Target::PREVIEW, false)
-                .map(|(encoder, _)| encoder.name());
-            (devices, result)
-        });
         self.pending = Some(cx.spawn(async move |view, cx| {
+            // Coalesce successive changes, such as clicking bitrate steps.
+            let executor = cx.background_executor();
+            executor.timer(std::time::Duration::from_millis(150)).await;
+            let worker = executor.spawn(async move {
+                let devices = recording::gpus();
+                let result = recording::prepare(&settings, settings.preview(), false)
+                    .map(|(encoder, _)| encoder.name());
+                (devices, result)
+            });
             let (devices, result) = worker.await;
             let _ = view.update(cx, |options, cx| {
                 match devices {
@@ -212,6 +221,23 @@ impl Render for Options {
             Some(Err(error)) => (error.to_string(), palette.error),
             None => ("Checking encoder…".to_owned(), palette.muted),
         };
+        let preview = settings.preview();
+        let scope = if settings.resolution == Resolution::Source {
+            format!(
+                "Source size is checked after selection. Preview at {}×{} · {} fps.",
+                preview.width, preview.height, preview.fps
+            )
+        } else {
+            format!("{}×{} · {} fps", preview.width, preview.height, preview.fps)
+        };
+        let estimate = settings.estimated_mb_per_minute();
+        let estimate = match settings.rate_control {
+            RateControl::Bitrate(_) => format!("Est. {estimate:.1} MB/min"),
+            RateControl::Quality(_) => {
+                format!("Est. {estimate:.1} MB/min · varies by content")
+            }
+        };
+        let rate = settings.rate_control;
         div()
             .id("recording-options")
             .track_focus(&self.focus)
@@ -226,17 +252,162 @@ impl Render for Options {
             .text_color(palette.text)
             .font_family("IBM Plex Sans")
             .text_size(palette.px(14.))
-            .child("Encoder")
-            .child(div().flex().flex_wrap().gap_2().children(encoders.into_iter().enumerate().map(|(index, (choice, label))| {
-                button(format!("encoder-{index}"), label, settings.encoder == choice, cx, move |settings| settings.encoder = choice.clone())
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .px_3()
+                    .py_2()
+                    .border_1()
+                    .rounded(px(3.))
+                    .border_color(palette.border)
+                    .bg(palette.panel)
+                    .child(
+                        div()
+                            .id("encoder-status")
+                            .role(Role::Status)
+                            .text_color(ink)
+                            .child(status),
+                    )
+                    .child(div().text_color(palette.muted).child(scope))
+                    .child(
+                        div()
+                            .text_color(palette.muted)
+                            .child(format!("{estimate} · +0.5 MB/min with audio")),
+                    ),
+            )
+            .child(div().mt_2().child("Preset"))
+            .child(row().children(Preset::ALL.map(|(preset, label)| {
+                button(
+                    label.to_owned(),
+                    label.to_owned(),
+                    preset.matches(settings),
+                    cx,
+                    move |settings| preset.apply(settings),
+                )
             })))
+            .child(div().mt_2().child("Encoder"))
+            .child(
+                row().children(
+                    encoders
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, (choice, label))| {
+                            button(
+                                format!("encoder-{index}"),
+                                label,
+                                settings.encoder == choice,
+                                cx,
+                                move |settings| settings.encoder = choice.clone(),
+                            )
+                        }),
+                ),
+            )
             .child(div().mt_2().child("Codec"))
-            .child(div().flex().flex_wrap().gap_2().children(Codec::ALL.map(|codec| {
+            .child(row().children(Codec::ALL.map(|codec| {
                 let label = codec.label();
-                button(label.to_owned(), label.to_owned(), settings.codec == codec, cx, move |settings| settings.codec = codec)
+                button(
+                    label.to_owned(),
+                    label.to_owned(),
+                    settings.codec == codec,
+                    cx,
+                    move |settings| settings.codec = codec,
+                )
             })))
-            .child(div().mt_2().text_color(ink).child(status))
-            .child(div().text_color(palette.muted).child("Tested at 1920×1080 · 30 fps. The selected source size is checked before recording."))
-            .when_some(self.error.clone(), |view, error| view.child(div().text_color(palette.error).child(error)))
+            .child(div().mt_2().child("Resolution"))
+            .child(row().children(Resolution::ALL.map(|(resolution, label)| {
+                button(
+                    label.to_owned(),
+                    label.to_owned(),
+                    settings.resolution == resolution,
+                    cx,
+                    move |settings| settings.resolution = resolution,
+                )
+            })))
+            .child(div().mt_2().child("Frame rate"))
+            .child(row().children(FrameRate::ALL.map(|frame_rate| {
+                let label = format!("{} fps", frame_rate.fps());
+                button(
+                    label.clone(),
+                    label,
+                    settings.frame_rate == frame_rate,
+                    cx,
+                    move |settings| settings.frame_rate = frame_rate,
+                )
+            })))
+            .child(div().mt_2().child("Rate control"))
+            .child(
+                row()
+                    .child(button(
+                        "quality".into(),
+                        "Quality".into(),
+                        matches!(rate, RateControl::Quality(_)),
+                        cx,
+                        |settings| {
+                            if !matches!(settings.rate_control, RateControl::Quality(_)) {
+                                settings.rate_control = RateControl::Quality(Quality::Standard);
+                            }
+                        },
+                    ))
+                    .child(button(
+                        "bitrate".into(),
+                        "Target bitrate".into(),
+                        matches!(rate, RateControl::Bitrate(_)),
+                        cx,
+                        |settings| {
+                            if !matches!(settings.rate_control, RateControl::Bitrate(_)) {
+                                settings.rate_control = RateControl::default();
+                            }
+                        },
+                    )),
+            )
+            .child(match rate {
+                RateControl::Quality(current) => {
+                    row().children(Quality::ALL.map(|(quality, label)| {
+                        button(
+                            label.to_owned(),
+                            label.to_owned(),
+                            current == quality,
+                            cx,
+                            move |settings| settings.rate_control = RateControl::Quality(quality),
+                        )
+                    }))
+                }
+                RateControl::Bitrate(kbps) => row()
+                    .items_center()
+                    .child(button(
+                        "decrease-bitrate".into(),
+                        "− 0.5 Mbps".into(),
+                        false,
+                        cx,
+                        move |settings| {
+                            settings.rate_control =
+                                RateControl::Bitrate(kbps.saturating_sub(500).max(500));
+                        },
+                    ))
+                    .child(
+                        div()
+                            .px_2()
+                            .child(format!("{:.1} Mbps", f64::from(kbps) / 1000.)),
+                    )
+                    .child(button(
+                        "increase-bitrate".into(),
+                        "+ 0.5 Mbps".into(),
+                        false,
+                        cx,
+                        move |settings| {
+                            settings.rate_control =
+                                RateControl::Bitrate(kbps.saturating_add(500).min(100_000));
+                        },
+                    )),
+            })
+            .when_some(self.error.clone(), |view, error| {
+                view.child(div().text_color(palette.error).child(error))
+            })
     }
+}
+
+fn row() -> Div {
+    div().flex().flex_wrap().gap_2()
 }

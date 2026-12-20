@@ -7,6 +7,7 @@ use std::{
 pub enum Phase {
     #[default]
     Selecting,
+    CheckingEncoder,
     Countdown,
     Recording,
     Paused,

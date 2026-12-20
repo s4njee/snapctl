@@ -1,7 +1,7 @@
 use crate::{
     Audio, CaptureOutcome, LinuxOptions, Request, Source,
     audio::{AudioDevices, AudioInventory, gain_multiplier},
-    recording::{self, Encoder, Target},
+    recording::{self, Encoder, Resolution, Target},
     region_picker::{self, ApprovedRegion},
     session_control::{CaptureCancelled, Phase, SessionControl},
 };
@@ -41,8 +41,11 @@ pub fn capture(request: Request, path: &Path, options: LinuxOptions<'_>) -> Resu
     let audio = Inputs::resolve(request, options.devices.clone())?;
     if let Source::XWindow(id) = request.source {
         ensure!(id != 0, "expected a specific X11 window");
+        let fps = request
+            .seconds
+            .map_or(30, |_| options.recording.frame_rate.fps());
         let source = format!(
-            "ximagesrc xid={id} show-pointer={} use-damage=false name=source ! video/x-raw,framerate=30/1",
+            "ximagesrc xid={id} show-pointer={} use-damage=false name=source ! video/x-raw,framerate={fps}/1",
             options.include_cursor
         );
         let revoked = AtomicBool::new(false);
@@ -50,6 +53,9 @@ pub fn capture(request: Request, path: &Path, options: LinuxOptions<'_>) -> Resu
         let recording = request
             .seconds
             .map(|_| {
+                if let Some(control) = control {
+                    control.set_phase(Phase::CheckingEncoder);
+                }
                 let size = source_size(&source, &revoked, control)?;
                 RecordingPlan::prepare(request, &options.recording, size, None)
             })
@@ -249,6 +255,9 @@ async fn portal_capture(
                             size = Some(picked.frame);
                             crop = Some(picked);
                         } else {
+                            if let Some(control) = &probe_control {
+                                control.set_phase(Phase::CheckingEncoder);
+                            }
                             size = Some(
                                 source_size(&input, &probe_revoked, probe_control.as_ref())
                                     .context("Check the selected source dimensions")?,
@@ -258,6 +267,9 @@ async fn portal_capture(
                     let plan = request
                         .seconds
                         .map(|_| {
+                            if let Some(control) = &probe_control {
+                                control.set_phase(Phase::CheckingEncoder);
+                            }
                             RecordingPlan::prepare(
                                 request,
                                 &recording,
@@ -322,6 +334,7 @@ struct RecordingPlan {
     source: FrameSize,
     encoded: Target,
     visible: FrameSize,
+    resize: bool,
 }
 
 impl RecordingPlan {
@@ -344,17 +357,14 @@ impl RecordingPlan {
         } else {
             source
         };
-        let target = Target {
-            width: visible.width,
-            height: visible.height,
-            ..Target::PREVIEW
-        };
+        let target = settings.target(visible.width, visible.height);
         let (encoder, encoded) = recording::prepare(settings, target, request.force_copy)?;
         Ok(Self {
             encoder,
             source,
             encoded,
             visible,
+            resize: settings.resolution != Resolution::Source,
         })
     }
 }
@@ -571,13 +581,13 @@ fn run(
         // A resize could move private pixels into the selection. Restrict
         // negotiation to the exact geometry used to pick the crop.
         description.push_str(&format!(
-            "video/x-raw,width={},height={} ! videoconvert ! video/x-raw,format=BGRA ! videocrop left={} top={} right={} bottom={} ! ",
+            "video/x-raw,width={},height={} ! videoconvert ! video/x-raw,format=BGRA,pixel-aspect-ratio=1/1 ! videocrop left={} top={} right={} bottom={} ! ",
             frame.width, frame.height, rect.left, rect.top, frame.width - rect.right, frame.height - rect.bottom
         ));
     } else {
         if let Some(plan) = recording {
             description.push_str(&format!(
-                "video/x-raw(ANY),width={},height={} ! ",
+                "video/x-raw(ANY),width={},height={},pixel-aspect-ratio=1/1 ! ",
                 plan.source.width, plan.source.height
             ));
         }
@@ -586,14 +596,19 @@ fn run(
         }
     }
     if let Some(plan) = recording {
-        let right = plan.encoded.width - plan.visible.width;
-        let bottom = plan.encoded.height - plan.visible.height;
-        if right > 0 || bottom > 0 {
+        if !plan.resize
+            && (plan.encoded.width != plan.visible.width
+                || plan.encoded.height != plan.visible.height)
+        {
+            let right = plan.encoded.width - plan.visible.width;
+            let bottom = plan.encoded.height - plan.visible.height;
             description.push_str(&format!(
                 "videoconvert ! video/x-raw,format=BGRA ! videobox right=-{right} bottom=-{bottom} fill=black ! "
             ));
         }
-        let chain = plan.encoder.chain(plan.encoded.bitrate, req.force_copy);
+        let chain = plan
+            .encoder
+            .chain(plan.encoded, req.force_copy, plan.resize);
         description.push_str(&format!(
             "videorate skip-to-first=true ! video/x-raw(ANY),framerate={}/1 ! {chain} ! queue ! matroskamux name=mux ! filesink name=file",
             plan.encoded.fps
@@ -714,8 +729,9 @@ fn run(
         );
         if let Some(control) = control {
             control.set_recording_path(format!(
-                "{} · {}×{} · {} fps",
+                "{} · {} · {}×{} · {} fps",
                 plan.encoder.name(),
+                plan.encoder.codec().label(),
                 plan.encoded.width,
                 plan.encoded.height,
                 plan.encoded.fps

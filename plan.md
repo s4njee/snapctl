@@ -72,6 +72,8 @@ Linux live audio used a temporary PipeWire microphone-class source and a separat
 
 The recording settings panel resolved Auto to the RX 9070 XT and distinguished Software from a named GPU. FFprobe decoded H.264 High, 8- and 10-bit HEVC, and 8- and 10-bit AV1 from the discrete GPU and the software encoders. The Radeon 610M encoded H.264 and HEVC and reported AV1 unavailable before recording. Plasma Wayland produced 61 decoded 10-bit AV1 frames from the generated window at 520×320 with the RX 9070 XT and DMA-BUF input.
 
+On Plasma Wayland, the recording settings produced H.264 at 1920×1080 and 24 fps, HEVC at 2560×1440 and 60 fps, AV1 at 3840×2160 and 60 fps, and software H.264 at the source size and 30 fps. Independent decoding confirmed square pixels. Crop detection found the expected black side borders on the fixed-size clips. The settings panel showed the file-size estimate and rejected the Small file preset on the Radeon 610M because that GPU has no AV1 encoder.
+
 ## Product and design
 
 The capture bar has two modes, **Screenshot** and **Record**. Both show Display, Window and Region, a thumbnail of the approved source, a delay control and one primary action. Record adds microphone, system sound and a compact quality selector. Show the active encoder and estimated disk use under Details. Save the last settings independently for each mode.
@@ -143,7 +145,7 @@ Use the current local `xcalibur` working tree as the visual reference. The live 
 ### E06 · Hardware recording and quality — M1
 
 - [x] **E06.1** As a user, I can choose Auto, a named GPU or Software and see the actual path before recording. On this workstation prefer the 9070 XT. Probe a short encode for each requested codec, profile, bit depth, size and frame rate. Invalidate cached results after driver, device or build changes.
-- [ ] **E06.2** As a user, I can choose source size, 1080p, 1440p or 4K, 24/30/60 fps, and quality or target bitrate. Offer Compatible, Balanced and Small file presets. Estimate file size and warn about unavailable combinations before starting.
+- [x] **E06.2** As a user, I can choose source size, 1080p, 1440p or 4K, 24/30/60 fps, and quality or target bitrate. Offer Compatible, Balanced and Small file presets. Estimate file size and warn about unavailable combinations before starting.
 - [ ] **E06.3** As a user, I can record while the desktop is busy. Negotiate [PipeWire DMA-BUFs](https://docs.pipewire.org/devel/page_dma_buf.html) and VA-API import, test both GPUs as the display owner, and report any staging copies. Bound queues, drop late video before audio and surface sustained overload.
 - [ ] **E06.4** As a user, I can decide whether to allow software fallback. Show the revised CPU cost and format before starting. If the encoder fails mid-session, preserve completed segments and offer a new recording with compatible settings.
 

@@ -55,11 +55,183 @@ impl Codec {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Resolution {
+    #[default]
+    Source,
+    P1080,
+    P1440,
+    P4k,
+}
+
+impl Resolution {
+    pub const ALL: [(Self, &'static str); 4] = [
+        (Self::Source, "Source"),
+        (Self::P1080, "1080p"),
+        (Self::P1440, "1440p"),
+        (Self::P4k, "4K"),
+    ];
+
+    fn dimensions(self) -> Option<(u32, u32)> {
+        match self {
+            Self::Source => None,
+            Self::P1080 => Some((1920, 1080)),
+            Self::P1440 => Some((2560, 1440)),
+            Self::P4k => Some((3840, 2160)),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FrameRate {
+    F24,
+    #[default]
+    F30,
+    F60,
+}
+
+impl FrameRate {
+    pub const ALL: [Self; 3] = [Self::F24, Self::F30, Self::F60];
+
+    pub fn fps(self) -> u32 {
+        match self {
+            Self::F24 => 24,
+            Self::F30 => 30,
+            Self::F60 => 60,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Quality {
+    Compact,
+    Standard,
+    High,
+}
+
+impl Quality {
+    pub const ALL: [(Self, &'static str); 3] = [
+        (Self::Compact, "Compact"),
+        (Self::Standard, "Standard"),
+        (Self::High, "High"),
+    ];
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RateControl {
+    Quality(Quality),
+    Bitrate(u32),
+}
+
+impl Default for RateControl {
+    fn default() -> Self {
+        Self::Bitrate(6000)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Preset {
+    Compatible,
+    Balanced,
+    SmallFile,
+}
+
+impl Preset {
+    pub const ALL: [(Self, &'static str); 3] = [
+        (Self::Compatible, "Compatible"),
+        (Self::Balanced, "Balanced"),
+        (Self::SmallFile, "Small file"),
+    ];
+
+    pub fn apply(self, settings: &mut Settings) {
+        (
+            settings.codec,
+            settings.resolution,
+            settings.frame_rate,
+            settings.rate_control,
+        ) = match self {
+            Self::Compatible => (
+                Codec::H264,
+                Resolution::P1080,
+                FrameRate::F30,
+                RateControl::Bitrate(6000),
+            ),
+            Self::Balanced => (
+                Codec::Hevc,
+                Resolution::P1440,
+                FrameRate::F60,
+                RateControl::Quality(Quality::Standard),
+            ),
+            Self::SmallFile => (
+                Codec::Av1,
+                Resolution::P1080,
+                FrameRate::F30,
+                RateControl::Quality(Quality::Compact),
+            ),
+        };
+    }
+
+    pub fn matches(self, settings: &Settings) -> bool {
+        let mut preset = settings.clone();
+        self.apply(&mut preset);
+        preset == *settings
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub encoder: EncoderChoice,
     pub codec: Codec,
+    pub resolution: Resolution,
+    pub frame_rate: FrameRate,
+    pub rate_control: RateControl,
+}
+
+impl Settings {
+    pub fn target(&self, source_width: u32, source_height: u32) -> Target {
+        let (width, height) = self
+            .resolution
+            .dimensions()
+            .unwrap_or((source_width, source_height));
+        Target {
+            width,
+            height,
+            fps: self.frame_rate.fps(),
+            rate_control: self.rate_control,
+        }
+    }
+
+    pub fn preview(&self) -> Target {
+        self.target(1920, 1080)
+    }
+
+    pub fn estimated_mb_per_minute(&self) -> f64 {
+        let target = self.preview();
+        let kbps = match target.rate_control {
+            RateControl::Bitrate(kbps) => f64::from(kbps),
+            RateControl::Quality(quality) => {
+                // An indicative 1080p30 reference for mixed desktop motion.
+                // Constant-quality output depends on the content and encoder.
+                let base = match quality {
+                    Quality::Compact => 3000.,
+                    Quality::Standard => 6000.,
+                    Quality::High => 10000.,
+                };
+                let codec_scale = match self.codec {
+                    Codec::H264 => 1.,
+                    Codec::Hevc | Codec::Hevc10 => 0.75,
+                    Codec::Av1 | Codec::Av110 => 0.65,
+                };
+                base * codec_scale
+                    * f64::from(target.width)
+                    * f64::from(target.height)
+                    * f64::from(target.fps)
+                    / (1920. * 1080. * 30.)
+            }
+        };
+        kbps * 60. / 8000.
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,16 +239,7 @@ pub struct Target {
     pub width: u32,
     pub height: u32,
     pub fps: u32,
-    pub bitrate: u32,
-}
-
-impl Target {
-    pub const PREVIEW: Self = Self {
-        width: 1920,
-        height: 1080,
-        fps: 30,
-        bitrate: 6000,
-    };
+    pub rate_control: RateControl,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -102,49 +265,87 @@ impl Encoder {
         }
     }
 
+    pub fn codec(&self) -> Codec {
+        self.codec
+    }
+
     pub fn factory_name(&self) -> String {
         self.factory.name().into()
     }
 
-    pub(crate) fn chain(&self, bitrate: u32, force_copy: bool) -> String {
+    pub(crate) fn chain(&self, target: Target, force_copy: bool, resize: bool) -> String {
         let (suffix, _, codec, profile) = self.codec.elements();
         let name = self.factory.name();
-        let (convert, options) = if self.gpu.is_some() {
-            let format = if self.codec.ten_bit() {
-                "P010_10LE"
-            } else {
-                "NV12"
-            };
-            let convert = if force_copy {
-                format!("videoconvert ! video/x-raw,format={format}")
-            } else {
-                let prefix = name.strip_suffix(suffix).expect("VA encoder factory");
-                format!("{prefix}postproc ! video/x-raw(memory:VAMemory),format={format}")
-            };
-            (convert, format!("bitrate={bitrate}"))
+        let size = if resize {
+            format!(
+                ",width={},height={},pixel-aspect-ratio=1/1",
+                target.width, target.height
+            )
         } else {
-            let format = if self.codec.ten_bit() {
-                "I420_10LE"
-            } else {
-                "I420"
-            };
-            let options = match self.codec {
-                Codec::H264 => format!(
-                    "bitrate={bitrate} speed-preset=ultrafast tune=zerolatency cabac=true dct8x8=true"
-                ),
-                Codec::Hevc | Codec::Hevc10 => {
-                    format!("bitrate={bitrate} speed-preset=ultrafast tune=zerolatency")
-                }
-                Codec::Av1 | Codec::Av110 => format!("target-bitrate={bitrate} preset=12"),
-            };
+            String::new()
+        };
+        let (convert, caps) = if self.gpu.is_some() && !force_copy {
+            let prefix = name.strip_suffix(suffix).expect("VA encoder factory");
             (
-                format!("videoconvert ! video/x-raw,format={format}"),
-                options,
+                format!("{prefix}postproc name=video_convert add-borders={resize}"),
+                "video/x-raw(memory:VAMemory)",
+            )
+        } else {
+            (
+                "videoconvertscale name=video_convert add-borders=true".to_owned(),
+                "video/x-raw",
             )
         };
+        let format = match (self.gpu.is_some(), self.codec.ten_bit()) {
+            (true, true) => "P010_10LE",
+            (true, false) => "NV12",
+            (false, true) => "I420_10LE",
+            (false, false) => "I420",
+        };
+        let options = self.rate_options(target.rate_control);
         format!(
-            "{convert} ! {name} name=encoder {options} ! video/x-{codec},profile={profile} ! {codec}parse"
+            "{convert} ! {caps},format={format}{size} ! {name} name=encoder {options} ! video/x-{codec},profile={profile} ! {codec}parse"
         )
+    }
+
+    fn rate_options(&self, rate: RateControl) -> String {
+        let h26x = match rate {
+            RateControl::Quality(Quality::Compact) => 32,
+            RateControl::Quality(Quality::Standard) => 25,
+            RateControl::Quality(Quality::High) => 19,
+            RateControl::Bitrate(_) => 0,
+        };
+        if self.gpu.is_some() {
+            return match rate {
+                RateControl::Bitrate(kbps) => format!("bitrate={kbps} rate-control=cbr"),
+                RateControl::Quality(_) if matches!(self.codec, Codec::Av1 | Codec::Av110) => {
+                    format!("rate-control=cqp qp={}", h26x * 4)
+                }
+                RateControl::Quality(_) => {
+                    format!("rate-control=cqp qpi={h26x} qpp={h26x} qpb={h26x}")
+                }
+            };
+        }
+        let rate = match (self.codec, rate) {
+            (Codec::Av1 | Codec::Av110, RateControl::Bitrate(kbps)) => {
+                format!("target-bitrate={kbps}")
+            }
+            (Codec::Av1 | Codec::Av110, RateControl::Quality(_)) => format!("crf={}", h26x + 7),
+            (_, RateControl::Bitrate(kbps)) => format!("bitrate={kbps}"),
+            (Codec::H264, RateControl::Quality(_)) => format!("pass=qual quantizer={h26x}"),
+            (Codec::Hevc | Codec::Hevc10, RateControl::Quality(_)) => {
+                format!("option-string=crf={h26x}")
+            }
+        };
+        match self.codec {
+            Codec::H264 => {
+                format!("{rate} speed-preset=ultrafast tune=zerolatency cabac=true dct8x8=true")
+            }
+            Codec::Hevc | Codec::Hevc10 => {
+                format!("{rate} speed-preset=ultrafast tune=zerolatency")
+            }
+            Codec::Av1 | Codec::Av110 => format!("{rate} preset=12"),
+        }
     }
 
     pub(crate) fn aligned_target(&self, target: Target) -> Result<Target> {
@@ -263,9 +464,15 @@ pub fn gpus() -> Result<Vec<Gpu>> {
 pub fn prepare(settings: &Settings, target: Target, force_copy: bool) -> Result<(Encoder, Target)> {
     gst::init()?;
     ensure!(
-        target.width > 0 && target.height > 0 && target.fps > 0 && target.bitrate > 0,
+        target.width > 0 && target.height > 0 && matches!(target.fps, 24 | 30 | 60),
         "Invalid recording target"
     );
+    if let RateControl::Bitrate(kbps) = target.rate_control {
+        ensure!(
+            (500..=100_000).contains(&kbps),
+            "Set a target bitrate between 500 and 100,000 kbps"
+        );
+    }
     let (suffix, software, _, _) = settings.codec.elements();
     let mut candidates: Vec<_> = if settings.encoder == EncoderChoice::Software {
         let factory = gst::ElementFactory::find(software)
@@ -409,12 +616,9 @@ fn check(encoder: &Encoder, target: Target, force_copy: bool) -> Result<()> {
         return Ok(());
     }
     let Target {
-        width,
-        height,
-        fps,
-        bitrate,
+        width, height, fps, ..
     } = target;
-    let chain = encoder.chain(bitrate, force_copy);
+    let chain = encoder.chain(target, force_copy, false);
     let description = format!(
         "videotestsrc num-buffers=8 pattern=smpte ! video/x-raw,format=I420,width={width},height={height},framerate={fps}/1 ! {chain} ! fakesink name=output sync=false"
     );

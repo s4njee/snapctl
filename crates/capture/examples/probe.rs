@@ -4,7 +4,7 @@ use snapctl_capture::{Audio, Request, Source};
 fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
     let path = args.next().context(
-        "usage: probe OUTPUT [--seconds N | --still] [--copy] [--encoder auto|software|GPU] [--codec h264|hevc|hevc10|av1|av110] [--cursor] [--display | --region X,Y,W,H | --fixture | --xid XID]",
+        "usage: probe OUTPUT [--seconds N | --still] [--copy] [--encoder auto|software|GPU] [--codec h264|hevc|hevc10|av1|av110] [--cursor] [--display | --region X,Y,W,H | --fixture | --xid XID] [--size source|1080p|1440p|4k] [--fps 24|30|60] [--bitrate KBPS | --quality compact|standard|high]",
     )?;
     let mut req = Request {
         source: Source::Window,
@@ -15,7 +15,9 @@ fn main() -> Result<()> {
     #[cfg(target_os = "linux")]
     let mut options = snapctl_capture::LinuxOptions::default();
     #[cfg(target_os = "linux")]
-    use snapctl_capture::recording::{Codec, EncoderChoice};
+    use snapctl_capture::recording::{
+        Codec, EncoderChoice, FrameRate, Quality, RateControl, Resolution,
+    };
     while let Some(flag) = args.next() {
         match flag.to_str() {
             Some("--copy") => req.force_copy = true,
@@ -42,6 +44,44 @@ fn main() -> Result<()> {
                     Some("av110") => Codec::Av110,
                     _ => bail!("Choose h264, hevc, hevc10, av1 or av110"),
                 };
+            }
+            #[cfg(target_os = "linux")]
+            Some("--size") => {
+                options.recording.resolution = match args.next().context("resolution")?.to_str() {
+                    Some("source") => Resolution::Source,
+                    Some("1080p") => Resolution::P1080,
+                    Some("1440p") => Resolution::P1440,
+                    Some("4k") => Resolution::P4k,
+                    _ => bail!("Choose source, 1080p, 1440p or 4k"),
+                };
+            }
+            #[cfg(target_os = "linux")]
+            Some("--fps") => {
+                options.recording.frame_rate = match args.next().context("frame rate")?.to_str() {
+                    Some("24") => FrameRate::F24,
+                    Some("30") => FrameRate::F30,
+                    Some("60") => FrameRate::F60,
+                    _ => bail!("Choose 24, 30 or 60 fps"),
+                };
+            }
+            #[cfg(target_os = "linux")]
+            Some("--bitrate") => {
+                options.recording.rate_control = RateControl::Bitrate(
+                    args.next()
+                        .context("target kbps")?
+                        .to_string_lossy()
+                        .parse()?,
+                );
+            }
+            #[cfg(target_os = "linux")]
+            Some("--quality") => {
+                options.recording.rate_control =
+                    RateControl::Quality(match args.next().context("quality")?.to_str() {
+                        Some("compact") => Quality::Compact,
+                        Some("standard") => Quality::Standard,
+                        Some("high") => Quality::High,
+                        _ => bail!("Choose compact, standard or high"),
+                    });
             }
             #[cfg(target_os = "linux")]
             Some("--cursor") => options.include_cursor = true,
