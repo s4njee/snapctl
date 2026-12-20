@@ -304,6 +304,18 @@ impl Render for Options {
                         }),
                 ),
             )
+            .child(button(
+                "software-fallback".to_owned(),
+                if settings.allow_software_fallback {
+                    "Software fallback · Ask first"
+                } else {
+                    "Software fallback · Off"
+                }
+                .to_owned(),
+                settings.allow_software_fallback,
+                cx,
+                |settings| settings.allow_software_fallback = !settings.allow_software_fallback,
+            ))
             .child(div().mt_2().child("Codec"))
             .child(row().children(Codec::ALL.map(|codec| {
                 let label = codec.label();

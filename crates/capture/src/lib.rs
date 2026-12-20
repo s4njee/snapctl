@@ -18,6 +18,10 @@ pub use region_picker::RegionPrompt;
 pub use linux::PreviousSource;
 
 #[cfg(target_os = "linux")]
+mod segments;
+#[cfg(target_os = "linux")]
+pub use segments::RecordingInterrupted;
+#[cfg(target_os = "linux")]
 pub mod session_control;
 
 #[cfg(target_os = "linux")]
@@ -117,7 +121,15 @@ impl Request {
             .tempdir_in(parent)
             .context("create capture directory")?;
         let stage = dir.path().join(format!("clip.{}", self.extension()));
-        let result = capture(&stage)?;
+        let result = match capture(&stage) {
+            Ok(result) => result,
+            #[cfg(target_os = "linux")]
+            Err(error) if error.is::<RecordingInterrupted>() => {
+                let interrupted = error.downcast::<RecordingInterrupted>()?;
+                return Err(interrupted.publish(output, dir).into());
+            }
+            Err(error) => return Err(error),
+        };
         ensure!(stage.metadata()?.len() > 0, "empty capture");
         // Publish on the same filesystem, without replacing a file created while recording.
         std::fs::hard_link(&stage, output).context("publish capture")?;

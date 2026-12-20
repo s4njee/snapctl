@@ -74,7 +74,9 @@ The recording settings panel resolved Auto to the RX 9070 XT and distinguished S
 
 On Plasma Wayland, the recording settings produced H.264 at 1920×1080 and 24 fps, HEVC at 2560×1440 and 60 fps, AV1 at 3840×2160 and 60 fps, and software H.264 at the source size and 30 fps. Independent decoding confirmed square pixels. Crop detection found the expected black side borders on the fixed-size clips. The settings panel showed the file-size estimate and rejected the Small file preset on the Radeon 610M because that GPU has no AV1 encoder.
 
-The RX 9070 XT drove the physical Plasma session. The Radeon 610M alone rendered an isolated Plasma virtual display. With either GPU driving the source, its matching encoder used DMA-BUF input and reported zero application staging uploads. Cross-GPU recordings negotiated system-memory input and reported one VA-API upload per frame. The forced-copy check also reported one explicit deep copy per frame.
+The RX 9070 XT drove the physical Plasma session. The Radeon 610M alone rendered an isolated Plasma virtual display. With either GPU driving the source, its matching encoder used DMA-BUF input and reported zero application staging uploads. Cross-GPU recordings negotiated system-memory input and reported one VA-API upload per frame. The forced-copy check also reported one explicit deep copy per frame. A one-core software AV1 load test at 4K60 raised the overload warning and dropped 498 late video frames. The Opus track still contained 501 packets with a maximum 20 ms packet gap.
+
+The Radeon 610M rejected AV1 before capture and the fallback prompt showed the higher CPU cost and the proposed H.264 format. Cancelling created no clip. Approving preserved the chosen window and saved an 8.33-second software H.264 recording. A generated encoder error published the already closed fragment and left the interrupted fragment private. The recovered fragment reached end of stream through the Matroska demuxer and H.264 parser. A normal nine-second segmented Wayland recording remuxed to one playable H.264 and Opus file with a maximum audio packet gap of 21 ms.
 
 ## Product and design
 
@@ -149,7 +151,7 @@ Use the current local `xcalibur` working tree as the visual reference. The live 
 - [x] **E06.1** As a user, I can choose Auto, a named GPU or Software and see the actual path before recording. On this workstation prefer the 9070 XT. Probe a short encode for each requested codec, profile, bit depth, size and frame rate. Invalidate cached results after driver, device or build changes.
 - [x] **E06.2** As a user, I can choose source size, 1080p, 1440p or 4K, 24/30/60 fps, and quality or target bitrate. Offer Compatible, Balanced and Small file presets. Estimate file size and warn about unavailable combinations before starting.
 - [x] **E06.3** As a user, I can record while the desktop is busy. Negotiate [PipeWire DMA-BUFs](https://docs.pipewire.org/devel/page_dma_buf.html) and VA-API import, test both GPUs as the display owner, and report any staging copies. Bound queues, drop late video before audio and surface sustained overload.
-- [ ] **E06.4** As a user, I can decide whether to allow software fallback. Show the revised CPU cost and format before starting. If the encoder fails mid-session, preserve completed segments and offer a new recording with compatible settings.
+- [x] **E06.4** As a user, I can decide whether to allow software fallback. Show the revised CPU cost and format before starting. If the encoder fails mid-session, preserve completed segments and offer a new recording with compatible settings.
 
 ### E07 · Microphone and system sound — M1
 

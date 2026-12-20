@@ -187,6 +187,7 @@ pub struct Settings {
     pub resolution: Resolution,
     pub frame_rate: FrameRate,
     pub rate_control: RateControl,
+    pub allow_software_fallback: bool,
 }
 
 impl Settings {
@@ -205,6 +206,19 @@ impl Settings {
 
     pub fn preview(&self) -> Target {
         self.target(1920, 1080)
+    }
+
+    pub(crate) fn software_fallback(&self, width: u32, height: u32) -> Self {
+        let mut compatible = self.clone();
+        Preset::Compatible.apply(&mut compatible);
+        if self.resolution == Resolution::Source && width <= 1920 && height <= 1080 {
+            compatible.resolution = Resolution::Source;
+        }
+        if self.frame_rate == FrameRate::F24 {
+            compatible.frame_rate = FrameRate::F24;
+        }
+        compatible.encoder = EncoderChoice::Software;
+        compatible
     }
 
     pub fn estimated_mb_per_minute(&self) -> f64 {
@@ -304,8 +318,17 @@ impl Encoder {
             (false, false) => "I420",
         };
         let options = self.rate_options(target.rate_control);
+        let key_interval = target.fps * 2;
+        let keyframes = match (self.gpu.is_none(), self.codec) {
+            (true, Codec::Av1) => format!("keyframe-max-dist={key_interval}"),
+            (true, Codec::Av110) => format!(
+                "intra-period-length={} intra-refresh-type=IDR",
+                key_interval - 1
+            ),
+            _ => format!("key-int-max={key_interval}"),
+        };
         format!(
-            "{convert} ! {caps},format={format}{size} ! {name} name=encoder {options} ! video/x-{codec},profile={profile} ! {codec}parse"
+            "{convert} ! {caps},format={format}{size} ! {name} name=encoder {options} {keyframes} ! video/x-{codec},profile={profile} ! {codec}parse name=video_parse"
         )
     }
 
@@ -342,10 +365,13 @@ impl Encoder {
                 format!("target-bitrate={kbps}")
             }
             (Codec::Av1 | Codec::Av110, RateControl::Quality(_)) => format!("crf={}", h26x + 7),
+            (Codec::Hevc | Codec::Hevc10, RateControl::Bitrate(kbps)) => {
+                format!("bitrate={kbps} option-string=open-gop=0")
+            }
             (_, RateControl::Bitrate(kbps)) => format!("bitrate={kbps}"),
             (Codec::H264, RateControl::Quality(_)) => format!("pass=qual quantizer={h26x}"),
             (Codec::Hevc | Codec::Hevc10, RateControl::Quality(_)) => {
-                format!("option-string=crf={h26x}")
+                format!("option-string=crf={h26x}:open-gop=0")
             }
         };
         match self.codec {

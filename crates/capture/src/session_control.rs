@@ -8,6 +8,7 @@ pub enum Phase {
     #[default]
     Selecting,
     CheckingEncoder,
+    ConfirmingSoftware,
     Countdown,
     Recording,
     Paused,
@@ -22,6 +23,7 @@ pub struct Status {
     pub recording_path: Option<Arc<str>>,
     pub transfer: Option<&'static str>,
     pub overloaded: bool,
+    pub software_offer: Option<Arc<str>>,
 }
 
 #[derive(Default)]
@@ -36,6 +38,8 @@ struct State {
     recording_path: Option<Arc<str>>,
     transfer: Option<&'static str>,
     overloaded: bool,
+    software_offer: Option<Arc<str>>,
+    software_accepted: bool,
 }
 
 #[derive(Debug)]
@@ -81,6 +85,7 @@ impl SessionControl {
             recording_path: state.recording_path.clone(),
             transfer: state.transfer,
             overloaded: state.overloaded,
+            software_offer: state.software_offer.clone(),
         }
     }
 
@@ -95,6 +100,43 @@ impl SessionControl {
 
     pub fn stop(&self) {
         self.state.lock().unwrap().stop_requested = true;
+    }
+
+    pub fn accept_software(&self) {
+        let mut state = self.state.lock().unwrap();
+        if state.phase == Phase::ConfirmingSoftware && !state.stop_requested {
+            state.software_accepted = true;
+        }
+    }
+
+    pub(crate) fn confirm_software(
+        &self,
+        offer: String,
+        revoked: &std::sync::atomic::AtomicBool,
+    ) -> anyhow::Result<()> {
+        {
+            let mut state = self.state.lock().unwrap();
+            state.software_offer = Some(offer.into());
+            state.phase = Phase::ConfirmingSoftware;
+        }
+        loop {
+            {
+                let mut state = self.state.lock().unwrap();
+                if state.stop_requested {
+                    return Err(CaptureCancelled.into());
+                }
+                anyhow::ensure!(
+                    !revoked.load(std::sync::atomic::Ordering::Acquire),
+                    "The selected source closed before software recording started"
+                );
+                if state.software_accepted {
+                    state.software_offer = None;
+                    state.phase = Phase::CheckingEncoder;
+                    return Ok(());
+                }
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
     }
 
     pub fn set_microphone_muted(&self, muted: bool) {

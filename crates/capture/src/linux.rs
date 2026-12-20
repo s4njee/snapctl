@@ -1,8 +1,9 @@
 use crate::{
     Audio, CaptureOutcome, LinuxOptions, Request, Source,
     audio::{AudioDevices, AudioInventory, gain_multiplier},
-    recording::{self, Encoder, Resolution, Target},
+    recording::{self, Encoder, EncoderChoice, Resolution, Target},
     region_picker::{self, ApprovedRegion},
+    segments::Segments,
     session_control::{CaptureCancelled, Phase, SessionControl},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -57,7 +58,7 @@ pub fn capture(request: Request, path: &Path, options: LinuxOptions<'_>) -> Resu
                     control.set_phase(Phase::CheckingEncoder);
                 }
                 let size = source_size(&source, &revoked, control)?;
-                RecordingPlan::prepare(request, &options.recording, size, None)
+                RecordingPlan::prepare(request, &options.recording, size, None, control, &revoked)
             })
             .transpose()?;
         return run(
@@ -278,6 +279,8 @@ async fn portal_capture(
                                 &recording,
                                 size.context("No source dimensions")?,
                                 crop,
+                                probe_control.as_ref(),
+                                &probe_revoked,
                             )
                         })
                         .transpose()?;
@@ -346,6 +349,8 @@ impl RecordingPlan {
         settings: &recording::Settings,
         source: FrameSize,
         crop: Option<ApprovedRegion>,
+        control: Option<&SessionControl>,
+        revoked: &AtomicBool,
     ) -> Result<Self> {
         let visible = if let Some(crop) = crop {
             FrameSize {
@@ -361,13 +366,41 @@ impl RecordingPlan {
             source
         };
         let target = settings.target(visible.width, visible.height);
-        let (encoder, encoded) = recording::prepare(settings, target, request.force_copy)?;
+        let mut resize = settings.resolution != Resolution::Source;
+        let (encoder, encoded) = match recording::prepare(settings, target, request.force_copy) {
+            Ok(plan) => plan,
+            Err(hardware_error) => {
+                let Some(control) = control.filter(|_| {
+                    settings.allow_software_fallback && settings.encoder != EncoderChoice::Software
+                }) else {
+                    return Err(hardware_error);
+                };
+                let fallback = settings.software_fallback(visible.width, visible.height);
+                let target = fallback.target(visible.width, visible.height);
+                let (encoder, encoded) = recording::prepare(&fallback, target, request.force_copy)
+                    .with_context(|| {
+                        format!("Hardware encoding is unavailable. {hardware_error:#}")
+                    })?;
+                control.confirm_software(
+                    format!(
+                        "Higher CPU use · {} · {}×{} · {} fps · Matroska",
+                        fallback.codec.label(),
+                        encoded.width,
+                        encoded.height,
+                        encoded.fps,
+                    ),
+                    revoked,
+                )?;
+                resize = fallback.resolution != Resolution::Source;
+                (encoder, encoded)
+            }
+        };
         Ok(Self {
             encoder,
             source,
             encoded,
             visible,
-            resize: settings.resolution != Resolution::Source,
+            resize,
         })
     }
 }
@@ -591,7 +624,7 @@ impl Inputs {
         let mic = input("microphone", "mic_ingest", "mic_gain");
         let playback = input("playback", "playback_ingest", "playback_gain");
         let encode = format!(
-            " audioconvert ! identity name=audio_clock ! opusenc ! queue {audio_queue} ! mux."
+            " audioconvert ! identity name=audio_clock ! opusenc ! queue {audio_queue} ! mux.audio_0"
         );
         match (&self.microphone, &self.playback) {
             (Some(_), Some(_)) => {
@@ -659,6 +692,18 @@ fn run(
     audio: &Inputs,
     control: Option<&SessionControl>,
 ) -> Result<CaptureOutcome> {
+    run_configured(req, path, video, revoked, audio, control, |_| Ok(()))
+}
+
+fn run_configured(
+    req: Request,
+    path: &Path,
+    video: VideoInput<'_>,
+    revoked: &AtomicBool,
+    audio: &Inputs,
+    control: Option<&SessionControl>,
+    configure: impl FnOnce(&gst::Pipeline) -> Result<()>,
+) -> Result<CaptureOutcome> {
     let VideoInput {
         source,
         crop,
@@ -703,8 +748,8 @@ fn run(
             .encoder
             .chain(plan.encoded, req.force_copy, plan.resize);
         description.push_str(&format!(
-            "videorate name=cadence skip-to-first=true max-duplication-time=500000000 ! video/x-raw(ANY),framerate={}/1 ! {chain} ! queue max-size-buffers=120 max-size-bytes=16777216 max-size-time=1000000000 ! matroskamux name=mux ! filesink name=file",
-            plan.encoded.fps
+            "videorate name=cadence skip-to-first=true max-duplication-time=500000000 ! video/x-raw(ANY),framerate={}/1 ! {chain} ! queue max-size-buffers=120 max-size-bytes=16777216 max-size-time=1000000000 ! mux.video {}",
+            plan.encoded.fps, Segments::SINK
         ));
         audio.recording_chain(&mut description);
     } else {
@@ -720,11 +765,16 @@ fn run(
         pipe.by_name(name)
             .with_context(|| format!("pipeline missing {name}"))
     };
-    element("file")?.set_property(
-        "location",
-        path.to_str()
-            .context("GStreamer needs a UTF-8 destination")?,
-    );
+    let mut segments = if recording.is_some() {
+        Some(Segments::new(path, &element("mux")?)?)
+    } else {
+        element("file")?.set_property(
+            "location",
+            path.to_str()
+                .context("GStreamer needs a UTF-8 destination")?,
+        );
+        None
+    };
     // Keep headroom when two inputs are mixed at unity gain.
     let headroom = if audio.microphone.is_some() && audio.playback.is_some() {
         0.5
@@ -908,6 +958,7 @@ fn run(
         });
         converter_sink = Some(sink);
     }
+    configure(pipe)?;
     let bus = pipe.bus().unwrap();
     if let Some(control) = control {
         control.countdown()?;
@@ -928,6 +979,9 @@ fn run(
     loop {
         let mut lost = revoked.load(Ordering::Acquire);
         if let Some(msg) = bus.timed_pop(gst::ClockTime::from_mseconds(25)) {
+            if let Some(segments) = &mut segments {
+                segments.observe(&msg);
+            }
             match msg.view() {
                 gst::MessageView::Eos(_) => {
                     source_ended |= req.seconds.is_some() && stopping.is_none();
@@ -936,11 +990,19 @@ fn run(
                 gst::MessageView::Error(e) if e.src().is_some_and(|src| src.name() == "source") => {
                     lost = true;
                 }
-                gst::MessageView::Error(e) => bail!(
-                    "{}: {}",
-                    e.src().map(|s| s.name().to_string()).unwrap_or_default(),
-                    e.error()
-                ),
+                gst::MessageView::Error(error) => {
+                    let name = error.src().map(|src| src.name()).unwrap_or_default();
+                    let reason = format!("{name}: {}", error.error());
+                    if let Some(segments) = &mut segments {
+                        while let Some(message) = bus.pop() {
+                            segments.observe(&message);
+                        }
+                        let offer_compatible =
+                            matches!(name.as_str(), "encoder" | "video_convert" | "video_parse");
+                        return Err(segments.interrupted(reason, offer_compatible).into());
+                    }
+                    bail!("{reason}");
+                }
                 _ => (),
             }
         }
@@ -995,10 +1057,13 @@ fn run(
             stopping.get_or_insert_with(Instant::now);
         }
         if let Some(end) = stopping {
-            ensure!(
-                Instant::now().duration_since(end) < Duration::from_secs(10),
-                "finalize timeout"
-            );
+            if end.elapsed() >= Duration::from_secs(10) {
+                let reason = "Timed out finalizing the recording";
+                if let Some(segments) = &segments {
+                    return Err(segments.interrupted(reason.into(), true).into());
+                }
+                bail!("{reason}");
+            }
             continue;
         }
         if let Some(control) = control {
@@ -1073,6 +1138,11 @@ fn run(
             start.elapsed().as_secs_f64()
         );
     }
+    drop(s);
+    drop(guard);
+    if let Some(segments) = segments {
+        segments.finish(path, audio.microphone.is_some() || audio.playback.is_some())?;
+    }
     Ok(if source_ended {
         CaptureOutcome::SourceEnded
     } else {
@@ -1125,6 +1195,98 @@ mod tests {
         video.make_mut().set_pts(ms(4520));
         assert!(clock.retain(&mut video));
         assert_eq!(video.pts(), Some(ms(2020)));
+        Ok(())
+    }
+
+    #[test]
+    fn encoder_error_publishes_closed_segments() -> Result<()> {
+        use crate::RecordingInterrupted;
+
+        gst::init()?;
+        if gst::ElementFactory::find("x264enc").is_none() {
+            return Ok(());
+        }
+        let dir = tempfile::tempdir()?;
+        let output = dir.path().join("generated.mkv");
+        let request = Request {
+            source: Source::Window,
+            seconds: Some(10),
+            audio: Audio::Off,
+            force_copy: false,
+        };
+        let settings = recording::Settings {
+            encoder: EncoderChoice::Software,
+            ..Default::default()
+        };
+        let revoked = AtomicBool::new(false);
+        let plan = RecordingPlan::prepare(
+            request,
+            &settings,
+            FrameSize {
+                width: 320,
+                height: 180,
+            },
+            None,
+            None,
+            &revoked,
+        )?;
+        let result = request.publish(&output, |stage| {
+            run_configured(
+                request, stage,
+                VideoInput {
+                    source: "videotestsrc is-live=true name=source ! video/x-raw,width=320,height=180,framerate=30/1",
+                    crop: None,
+                    recording: Some(&plan),
+                },
+                &revoked, &Inputs::default(), None,
+                |pipeline| {
+                    let count = AtomicU64::new(0);
+                    pipeline.by_name("encoder").context("No test encoder")?
+                        .static_pad("src").context("No test encoder output")?
+                        .add_probe(gst::PadProbeType::BUFFER, move |pad, _| {
+                            if count.fetch_add(1, Ordering::Relaxed) == 216 {
+                                let encoder = pad.parent_element().expect("encoder source pad");
+                                gst::element_error!(encoder, gst::StreamError::Encode, ("Generated encoder failure"));
+                            }
+                            gst::PadProbeReturn::Ok
+                        });
+                    Ok(())
+                },
+            )
+        });
+        let failure = result
+            .expect_err("the injected encoder error must surface")
+            .downcast::<RecordingInterrupted>()?;
+        assert!(failure.offer_compatible);
+        assert_eq!(failure.fragment_count, 1);
+        assert!(!output.exists());
+        let recovery = failure
+            .recovered
+            .context("No published recovery directory")?;
+        assert_eq!(std::fs::read_dir(&recovery)?.count(), 1);
+        let saved = recovery.join("part-00001.mkv");
+        assert!(std::fs::read(&saved)?.starts_with(b"\x1a\x45\xdf\xa3"));
+        let pipeline = Pipeline(
+            gst::parse::launch("filesrc name=input ! matroskademux ! h264parse ! fakesink")?
+                .downcast::<gst::Pipeline>()
+                .unwrap(),
+        );
+        pipeline
+            .0
+            .by_name("input")
+            .unwrap()
+            .set_property("location", saved.to_str().unwrap());
+        pipeline.0.set_state(gst::State::Playing)?;
+        let message = pipeline
+            .0
+            .bus()
+            .unwrap()
+            .timed_pop_filtered(
+                gst::ClockTime::from_seconds(4),
+                &[gst::MessageType::Eos, gst::MessageType::Error],
+            )
+            .context("Recovered Matroska did not reach end of stream")?;
+        assert_eq!(message.type_(), gst::MessageType::Eos);
         Ok(())
     }
 

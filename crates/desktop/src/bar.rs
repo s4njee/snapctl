@@ -7,10 +7,13 @@ use gpui::{
     prelude::*, px,
 };
 #[cfg(target_os = "linux")]
-use snapctl_capture::LinuxOptions;
-#[cfg(target_os = "linux")]
 use snapctl_capture::session_control::{CaptureCancelled, Phase, SessionControl};
 use snapctl_capture::{Audio, CaptureOutcome, Request, Source};
+#[cfg(target_os = "linux")]
+use snapctl_capture::{
+    LinuxOptions, RecordingInterrupted,
+    recording::{EncoderChoice, Preset},
+};
 use std::{path::PathBuf, time::SystemTime};
 
 #[cfg(target_os = "linux")]
@@ -25,6 +28,8 @@ enum FinishedCapture {
 enum Notice {
     Info(String),
     Error(String),
+    #[cfg(target_os = "linux")]
+    Interrupted(RecordingInterrupted),
 }
 
 #[cfg(target_os = "linux")]
@@ -140,6 +145,12 @@ enum Control {
     Start,
     #[cfg(target_os = "linux")]
     RecordingOptions,
+    #[cfg(target_os = "linux")]
+    UseSoftware,
+    #[cfg(target_os = "linux")]
+    TryCompatible,
+    #[cfg(target_os = "linux")]
+    RevealRecovery,
 }
 
 use Control::*;
@@ -181,6 +192,12 @@ const CONTROLS: &[Control] = &[
     Start,
     #[cfg(target_os = "linux")]
     RecordingOptions,
+    #[cfg(target_os = "linux")]
+    UseSoftware,
+    #[cfg(target_os = "linux")]
+    TryCompatible,
+    #[cfg(target_os = "linux")]
+    RevealRecovery,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -235,7 +252,8 @@ impl Choices {
             Cursor => self.include_cursor = !self.include_cursor,
             #[cfg(target_os = "linux")]
             Input | Delay | Mute | Pause | Appearance | CopyShot | SaveShot | BothShot
-            | ShotFormat | ShotOptions | RecordingOptions => (),
+            | ShotFormat | ShotOptions | RecordingOptions | UseSoftware | TryCompatible
+            | RevealRecovery => (),
             Hide | Start => (),
         }
     }
@@ -417,6 +435,22 @@ impl CaptureBar {
             self.stop();
             return;
         }
+        #[cfg(target_os = "linux")]
+        if button == UseSoftware {
+            if let Some(control) = &self.control {
+                control.accept_software();
+            }
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        if button == RevealRecovery {
+            if let Some(Notice::Interrupted(error)) = &self.message
+                && let Some(path) = &error.recovered
+            {
+                cx.reveal_path(path);
+            }
+            return;
+        }
         if self.busy {
             return;
         }
@@ -460,7 +494,14 @@ impl CaptureBar {
             _ => {}
         }
         self.message = None;
-        if button == Start {
+        #[cfg(target_os = "linux")]
+        let compatible = button == TryCompatible;
+        #[cfg(not(target_os = "linux"))]
+        let compatible = false;
+        if button == Start || compatible {
+            if compatible {
+                self.choices.recording = true;
+            }
             self.previous = self.choices;
             let req = self.choices.request();
             self.busy = true;
@@ -490,15 +531,17 @@ impl CaptureBar {
                     SessionControl::new(std::time::Duration::from_secs(DELAYS[self.delay_index]));
                 self.control = Some(control.clone());
                 let monitored = control.clone();
-                if req.source != Source::Window
+                let minimize = req.source != Source::Window
                     && (req.seconds.is_none()
                         || cx
                             .try_global::<crate::tray::TrayState>()
-                            .is_some_and(|state| state.0))
-                {
+                            .is_some_and(|state| state.0));
+                if minimize {
                     window.minimize_window();
                 }
+                let view_window = window.window_handle();
                 cx.spawn(async move |view, cx| {
+                    let mut confirming = false;
                     loop {
                         cx.background_executor()
                             .timer(std::time::Duration::from_millis(100))
@@ -515,6 +558,17 @@ impl CaptureBar {
                         });
                         if !matches!(active, Ok(true)) {
                             break;
+                        }
+                        let pending = monitored.status().phase == Phase::ConfirmingSoftware;
+                        if pending != confirming {
+                            confirming = pending;
+                            let _ = view_window.update(cx, |_, window, _| {
+                                if pending {
+                                    window.activate_window();
+                                } else if minimize {
+                                    window.minimize_window();
+                                }
+                            });
                         }
                     }
                 })
@@ -577,7 +631,16 @@ impl CaptureBar {
             #[cfg(target_os = "linux")]
             let clipboard = cx.global::<ImageClipboard>().clone();
             #[cfg(target_os = "linux")]
-            let recording = cx.global::<crate::recording_options::Settings>().0.clone();
+            let recording = {
+                let mut settings = cx.global::<crate::recording_options::Settings>().0.clone();
+                if compatible {
+                    Preset::Compatible.apply(&mut settings);
+                    if settings.encoder != EncoderChoice::Software {
+                        settings.encoder = EncoderChoice::Auto;
+                    }
+                }
+                settings
+            };
             let worker = cx.background_executor().spawn(async move {
                 #[cfg(target_os = "linux")]
                 let mut previous = portal
@@ -654,6 +717,15 @@ impl CaptureBar {
                             }
                             Notice::Info("Selection cancelled".into())
                         }
+                        #[cfg(target_os = "linux")]
+                        Err(error) if error.is::<RecordingInterrupted>() => {
+                            let interrupted = error
+                                .downcast::<RecordingInterrupted>()
+                                .expect("recording interruption");
+                            eprintln!("{interrupted}");
+                            cx.defer(crate::show);
+                            Notice::Interrupted(interrupted)
+                        }
                         Err(err) => {
                             eprintln!("{err:#}");
                             #[cfg(target_os = "linux")]
@@ -685,7 +757,10 @@ impl CaptureBar {
                     && self.control.as_ref().is_some_and(|session| {
                         matches!(
                             session.status().phase,
-                            Phase::Selecting | Phase::CheckingEncoder | Phase::Countdown
+                            Phase::Selecting
+                                | Phase::CheckingEncoder
+                                | Phase::ConfirmingSoftware
+                                | Phase::Countdown
                         )
                     }) =>
             {
@@ -744,6 +819,12 @@ impl CaptureBar {
             #[cfg(target_os = "linux")]
             ShotOptions => ("Options…", None, false),
             #[cfg(target_os = "linux")]
+            UseSoftware => ("Use Software", None, false),
+            #[cfg(target_os = "linux")]
+            TryCompatible => ("New compatible recording", None, false),
+            #[cfg(target_os = "linux")]
+            RevealRecovery => ("Reveal segments", None, false),
+            #[cfg(target_os = "linux")]
             RecordingOptions => ("Recording settings…", None, false),
             Hide => ("Hide", None, false),
             #[cfg(target_os = "linux")]
@@ -786,7 +867,10 @@ impl CaptureBar {
             #[cfg(target_os = "linux")]
             Start if self.control.is_some() => (
                 match self.control.as_ref().unwrap().status().phase {
-                    Phase::Selecting | Phase::CheckingEncoder | Phase::Countdown => "Cancel",
+                    Phase::Selecting
+                    | Phase::CheckingEncoder
+                    | Phase::ConfirmingSoftware
+                    | Phase::Countdown => "Cancel",
                     Phase::Recording if !self.choices.recording => "Cancel",
                     Phase::Recording | Phase::Paused => "Stop",
                     Phase::Finalizing => "Saving…",
@@ -812,6 +896,7 @@ impl CaptureBar {
                 Start => session.status().phase == Phase::Finalizing,
                 Pause => !matches!(session.status().phase, Phase::Recording | Phase::Paused),
                 Mute => false,
+                UseSoftware => session.status().phase != Phase::ConfirmingSoftware,
                 _ => disabled,
             });
         let primary = control == Start && !disabled;
@@ -920,6 +1005,16 @@ impl Render for CaptureBar {
                     palette.muted,
                     false,
                 ),
+                Phase::ConfirmingSoftware => (
+                    status
+                        .software_offer
+                        .as_deref()
+                        .unwrap_or("Use software encoding?")
+                        .to_owned(),
+                    icons::ERROR,
+                    palette.warning,
+                    false,
+                ),
                 Phase::Countdown => (
                     format!(
                         "Starting in {} s{}",
@@ -1003,6 +1098,19 @@ impl Render for CaptureBar {
             Some(Notice::Error(text)) => {
                 (format!("Error. {text}"), icons::ERROR, palette.error, false)
             }
+            #[cfg(target_os = "linux")]
+            Some(Notice::Interrupted(error)) => {
+                let message = if error.recovered.is_some() {
+                    format!(
+                        "Recording interrupted. {} saved segment{}.",
+                        error.fragment_count,
+                        if error.fragment_count == 1 { "" } else { "s" }
+                    )
+                } else {
+                    error.to_string()
+                };
+                (message, icons::ERROR, palette.error, false)
+            }
             None => (
                 format!("Ready · {hint}"),
                 icons::READY,
@@ -1010,6 +1118,11 @@ impl Render for CaptureBar {
                 false,
             ),
         });
+        #[cfg(target_os = "linux")]
+        let confirming = self
+            .control
+            .as_ref()
+            .is_some_and(|session| session.status().phase == Phase::ConfirmingSoftware);
         let row = || div().flex().items_center().gap_2();
         div()
             .track_focus(&self.root)
@@ -1105,6 +1218,9 @@ impl Render for CaptureBar {
                                     .when(self.busy, |row| {
                                         #[cfg(target_os = "linux")]
                                         {
+                                            if confirming {
+                                                return row.child(self.button(UseSoftware, cx));
+                                            }
                                             if self.choices.recording {
                                                 return row
                                                     .when(
@@ -1151,12 +1267,32 @@ impl Render for CaptureBar {
                             )
                             .map(|status| {
                                 #[cfg(target_os = "linux")]
-                                let status =
-                                    status.when(self.choices.recording && !self.busy, |status| {
+                                let status = match &self.message {
+                                    Some(Notice::Interrupted(error))
+                                        if !self.busy
+                                            && (error.recovered.is_some()
+                                                || error.offer_compatible) =>
+                                    {
                                         status.justify_between().child(
-                                            self.button(RecordingOptions, cx).flex_shrink_0(),
+                                            row()
+                                                .flex_shrink_0()
+                                                .when(error.recovered.is_some(), |row| {
+                                                    row.child(self.button(RevealRecovery, cx))
+                                                })
+                                                .when(error.offer_compatible, |row| {
+                                                    row.child(self.button(TryCompatible, cx))
+                                                }),
                                         )
-                                    });
+                                    }
+                                    _ => status.when(
+                                        self.choices.recording && !self.busy,
+                                        |status| {
+                                            status.justify_between().child(
+                                                self.button(RecordingOptions, cx).flex_shrink_0(),
+                                            )
+                                        },
+                                    ),
+                                };
                                 status
                             }),
                     ),
