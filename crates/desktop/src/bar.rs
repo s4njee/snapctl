@@ -939,6 +939,16 @@ impl Render for CaptureBar {
                     palette.accent,
                     false,
                 ),
+                Phase::Recording if status.overloaded => (
+                    format!(
+                        "Recording {:02}:{:02} · Capture overloaded · video frames may be lost",
+                        time / 60,
+                        time % 60
+                    ),
+                    icons::ERROR,
+                    palette.warning,
+                    false,
+                ),
                 Phase::Recording => {
                     let ink = if palette.reduced_motion {
                         palette.error
@@ -948,7 +958,14 @@ impl Render for CaptureBar {
                         palette.error.opacity(0.82 + 0.18 * cycle)
                     };
                     (
-                        format!("Recording {:02}:{:02} · {audio}", time / 60, time % 60),
+                        format!(
+                            "Recording {:02}:{:02} · {audio}{}",
+                            time / 60,
+                            time % 60,
+                            status
+                                .transfer
+                                .map_or_else(String::new, |transfer| format!(" · {transfer}"))
+                        ),
                         icons::RECORDING,
                         ink,
                         true,

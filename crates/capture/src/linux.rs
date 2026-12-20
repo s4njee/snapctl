@@ -18,7 +18,7 @@ use std::{
     path::Path,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -200,8 +200,11 @@ async fn portal_capture(
             let revoked = Arc::new(AtomicBool::new(false));
             let worker_revoked = Arc::clone(&revoked);
             let node = stream.pipe_wire_node_id();
-            let source =
-                move |fd| format!("pipewiresrc name=source fd={fd} path={node} keepalive-time=250");
+            let source = move |fd| {
+                format!(
+                    "pipewiresrc name=source fd={fd} path={node} keepalive-time=250 max-buffers=16"
+                )
+            };
             let capture = async {
                 let control = control.clone();
                 let probe_control = control.clone();
@@ -438,8 +441,89 @@ struct Stats {
     input: u64,
     output: u64,
     copies: u64,
+    staged: u64,
     first: Option<gst::ClockTime>,
     last: Option<gst::ClockTime>,
+}
+
+const MAX_VIDEO_LAG: gst::ClockTime = gst::ClockTime::from_mseconds(300);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Transfer {
+    DmaBuf,
+    Upload,
+    System,
+    ExplicitCopy,
+}
+
+impl Transfer {
+    fn detect(caps: &gst::CapsRef, encoder: &Encoder, force_copy: bool) -> Self {
+        if force_copy {
+            Self::ExplicitCopy
+        } else if encoder.gpu.is_none() {
+            Self::System
+        } else if caps
+            .features(0)
+            .is_some_and(|features| features.contains("memory:DMABuf"))
+        {
+            Self::DmaBuf
+        } else {
+            Self::Upload
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::DmaBuf => "DMA-BUF to VA-API",
+            Self::Upload => "System memory to VA-API upload",
+            Self::System => "System memory to software",
+            Self::ExplicitCopy => "Forced system memory copy",
+        }
+    }
+}
+
+struct Overload {
+    sampled_at: Instant,
+    last_drops: u64,
+    last_frames: u64,
+    consecutive: u8,
+    warning: bool,
+}
+
+impl Overload {
+    fn new(start: Instant) -> Self {
+        Self {
+            sampled_at: start,
+            last_drops: 0,
+            last_frames: 0,
+            consecutive: 0,
+            warning: false,
+        }
+    }
+
+    fn sample(&mut self, now: Instant, drops: u64, frames: u64, fps: u32) -> Option<bool> {
+        let elapsed = now.duration_since(self.sampled_at);
+        if elapsed < Duration::from_secs(1) {
+            return None;
+        }
+        let expected = f64::from(fps) * elapsed.as_secs_f64();
+        let overloaded = drops.saturating_sub(self.last_drops) as f64 >= expected * 0.1
+            || (frames.saturating_sub(self.last_frames) as f64) < expected * 0.75;
+        self.sampled_at = now;
+        self.last_drops = drops;
+        self.last_frames = frames;
+        if overloaded == self.warning {
+            self.consecutive = 0;
+        } else {
+            self.consecutive += 1;
+            if self.consecutive == 2 {
+                self.warning = overloaded;
+                self.consecutive = 0;
+                return Some(overloaded);
+            }
+        }
+        None
+    }
 }
 
 struct Pipeline(gst::Pipeline);
@@ -497,26 +581,35 @@ impl Inputs {
     }
 
     fn recording_chain(&self, description: &mut String) {
-        let mic = " pulsesrc name=microphone ! queue name=mic_ingest ! audioconvert ! audioresample ! audio/x-raw,rate=48000 ! volume name=mic_gain !";
-        let playback = " pulsesrc name=playback ! queue name=playback_ingest ! audioconvert ! audioresample ! audio/x-raw,rate=48000 ! volume name=playback_gain !";
-        let encode = " audioconvert ! identity name=audio_clock ! opusenc ! queue ! mux.";
+        // Backpressure audio after two seconds. Only the video ingest queue leaks.
+        let audio_queue = "max-size-buffers=256 max-size-bytes=4194304 max-size-time=2000000000";
+        let input = |name, queue, gain| {
+            format!(
+                " pulsesrc name={name} ! queue name={queue} {audio_queue} ! audioconvert ! audioresample ! audio/x-raw,rate=48000 ! volume name={gain} !"
+            )
+        };
+        let mic = input("microphone", "mic_ingest", "mic_gain");
+        let playback = input("playback", "playback_ingest", "playback_gain");
+        let encode = format!(
+            " audioconvert ! identity name=audio_clock ! opusenc ! queue {audio_queue} ! mux."
+        );
         match (&self.microphone, &self.playback) {
             (Some(_), Some(_)) => {
                 description.push_str(" audiomixer name=audio_mix start-time-selection=first !");
-                description.push_str(encode);
+                description.push_str(&encode);
                 for input in [mic, playback] {
-                    description.push_str(input);
+                    description.push_str(&input);
                     description
                         .push_str(" audio/x-raw,format=F32LE,rate=48000,channels=2 ! audio_mix.");
                 }
             }
             (Some(_), None) => {
-                description.push_str(mic);
-                description.push_str(encode);
+                description.push_str(&mic);
+                description.push_str(&encode);
             }
             (None, Some(_)) => {
-                description.push_str(playback);
-                description.push_str(encode);
+                description.push_str(&playback);
+                description.push_str(&encode);
             }
             (None, None) => {}
         }
@@ -610,7 +703,7 @@ fn run(
             .encoder
             .chain(plan.encoded, req.force_copy, plan.resize);
         description.push_str(&format!(
-            "videorate skip-to-first=true ! video/x-raw(ANY),framerate={}/1 ! {chain} ! queue ! matroskamux name=mux ! filesink name=file",
+            "videorate name=cadence skip-to-first=true max-duplication-time=500000000 ! video/x-raw(ANY),framerate={}/1 ! {chain} ! queue max-size-buffers=120 max-size-bytes=16777216 max-size-time=1000000000 ! matroskamux name=mux ! filesink name=file",
             plan.encoded.fps
         ));
         audio.recording_chain(&mut description);
@@ -737,21 +830,34 @@ fn run(
                 plan.encoded.fps
             ));
         }
-        if req.force_copy {
-            let counters = stats.clone();
-            enc.static_pad("sink")
-                .unwrap()
-                .add_probe(gst::PadProbeType::BUFFER, move |_, info| {
-                    if let Some(buffer) = info.buffer_mut() {
-                        let Ok(copy) = buffer.copy_deep() else {
-                            return gst::PadProbeReturn::Drop;
-                        };
-                        *buffer = copy;
-                        counters.lock().unwrap().copies += 1;
-                    }
-                    gst::PadProbeReturn::Ok
-                });
-        }
+        let counters = stats.clone();
+        let hardware = plan.encoder.gpu.is_some();
+        enc.static_pad("sink")
+            .context("No encoder input pad")?
+            .add_probe(gst::PadProbeType::BUFFER, move |pad, info| {
+                if req.force_copy
+                    && let Some(buffer) = info.buffer_mut()
+                {
+                    let Ok(copy) = buffer.copy_deep() else {
+                        return gst::PadProbeReturn::Drop;
+                    };
+                    *buffer = copy;
+                    counters.lock().unwrap().copies += 1;
+                }
+                // VA accepts native surfaces and DMA-BUF imports without a
+                // system-memory upload at this boundary.
+                if hardware
+                    && pad.current_caps().is_some_and(|caps| {
+                        caps.features(0).is_some_and(|features| {
+                            !features.contains("memory:VAMemory")
+                                && !features.contains("memory:DMABuf")
+                        })
+                    })
+                {
+                    counters.lock().unwrap().staged += 1;
+                }
+                gst::PadProbeReturn::Ok
+            });
         let output = stats.clone();
         enc.static_pad("src")
             .unwrap()
@@ -759,6 +865,48 @@ fn run(
                 output.lock().unwrap().output += 1;
                 gst::PadProbeReturn::Ok
             });
+    }
+    let mut path_transfer = None;
+    let queue_drops = Arc::new(AtomicU64::new(0));
+    let late_frames = Arc::new(AtomicU64::new(0));
+    let mut converter_sink = None;
+    let mut cadence = None;
+    if recording.is_some() {
+        cadence = Some(element("cadence")?);
+        let queue_overruns = queue_drops.clone();
+        element("video_ingest")?.connect("overrun", false, move |_| {
+            queue_overruns.fetch_add(1, Ordering::Relaxed);
+            None
+        });
+        let converter = element("video_convert")?;
+        let sink = converter.static_pad("sink").context("No converter sink")?;
+        let late_frames = late_frames.clone();
+        let video_timeline = timeline.clone();
+        let counters = stats.clone();
+        let uploads_in_converter =
+            recording.is_some_and(|plan| plan.encoder.gpu.is_some()) && !req.force_copy;
+        sink.add_probe(gst::PadProbeType::BUFFER, move |pad, info| {
+            let pts = info.buffer().and_then(|buffer| buffer.pts());
+            let now = pad
+                .parent_element()
+                .and_then(|element| element.current_running_time());
+            if let (Some(pts), Some(now)) = (pts, now)
+                && now.saturating_sub(pts + video_timeline.lock().unwrap().skipped) > MAX_VIDEO_LAG
+            {
+                late_frames.fetch_add(1, Ordering::Relaxed);
+                return gst::PadProbeReturn::Drop;
+            }
+            if uploads_in_converter
+                && pad.current_caps().is_some_and(|caps| {
+                    caps.features(0)
+                        .is_some_and(|features| features.contains("memory:SystemMemory"))
+                })
+            {
+                counters.lock().unwrap().staged += 1;
+            }
+            gst::PadProbeReturn::Ok
+        });
+        converter_sink = Some(sink);
     }
     let bus = pipe.bus().unwrap();
     if let Some(control) = control {
@@ -773,6 +921,7 @@ fn run(
     pipe.set_state(gst::State::Playing)?;
     let start = Instant::now();
     let mut first_frame = None;
+    let mut overload = Overload::new(start);
     let mut stopping = None;
     let mut paused = false;
     let mut source_ended = false;
@@ -802,6 +951,32 @@ fn run(
             }
             if let Some(caps) = src.current_caps() {
                 println!("source_caps={caps}");
+            }
+        }
+        if let (Some(plan), Some(cadence)) = (recording, &cadence)
+            && first_frame.is_some()
+            && !paused
+        {
+            if let Some(caps) = converter_sink.as_ref().and_then(gst::Pad::current_caps) {
+                let transfer = Transfer::detect(&caps, &plan.encoder, req.force_copy);
+                if path_transfer != Some(transfer) {
+                    path_transfer = Some(transfer);
+                    println!("video_transfer={}", transfer.label());
+                    if let Some(control) = control {
+                        control.set_transfer(transfer.label());
+                    }
+                }
+            }
+            let drops = queue_drops.load(Ordering::Relaxed) + late_frames.load(Ordering::Relaxed);
+            let now = Instant::now();
+            if now.duration_since(overload.sampled_at) >= Duration::from_secs(1)
+                && let Some(warning) =
+                    overload.sample(now, drops, cadence.property::<u64>("out"), plan.encoded.fps)
+            {
+                if let Some(control) = control {
+                    control.set_overloaded(warning);
+                }
+                println!("sustained_video_overload={warning} dropped={drops}");
             }
         }
         if lost && !source_ended {
@@ -850,6 +1025,13 @@ fn run(
                     control.set_phase(Phase::Paused);
                 } else {
                     timeline.resume(time);
+                    if let Some(cadence) = &cadence {
+                        overload = Overload::new(Instant::now());
+                        overload.last_drops = queue_drops.load(Ordering::Relaxed)
+                            + late_frames.load(Ordering::Relaxed);
+                        overload.last_frames = cadence.property::<u64>("out");
+                        control.set_overloaded(false);
+                    }
                     control.set_phase(Phase::Recording);
                 }
             }
@@ -875,10 +1057,16 @@ fn run(
     ensure!(s.input > 0, "source closed without a frame");
     if req.seconds.is_some() {
         ensure!(s.output > 0, "encoder produced no output");
+        let cadence = cadence.context("No video cadence element")?;
+        let overruns = queue_drops.load(Ordering::Relaxed);
+        let late = late_frames.load(Ordering::Relaxed);
         println!(
-            "frames={} drops={} explicit_copies={} first_pts={:?} last_pts={:?} elapsed_s={:.3}",
+            "frames={} drops={} queue_drops={overruns} late_frames={late} rate_drops={} duplicates={} staged_frames={} explicit_copies={} first_pts={:?} last_pts={:?} elapsed_s={:.3}",
             s.output,
-            s.input.saturating_sub(s.output),
+            overruns + late,
+            cadence.property::<u64>("drop"),
+            cadence.property::<u64>("duplicate"),
+            s.staged,
             s.copies,
             s.first,
             s.last,
@@ -895,6 +1083,23 @@ fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sustained_overload_requires_consecutive_samples_and_recovers() {
+        let start = Instant::now();
+        let mut overload = Overload::new(start);
+        let mut sample = |seconds, drops, frames| {
+            overload.sample(start + Duration::from_secs(seconds), drops, frames, 60)
+        };
+        assert_eq!(sample(1, 6, 60), None);
+        assert_eq!(sample(2, 6, 120), None);
+        assert_eq!(sample(3, 12, 180), None);
+        assert_eq!(sample(4, 18, 240), Some(true));
+        assert_eq!(sample(5, 18, 300), None);
+        assert_eq!(sample(6, 18, 360), Some(false));
+        assert_eq!(sample(7, 18, 375), None);
+        assert_eq!(sample(8, 18, 391), Some(true));
+    }
 
     #[test]
     fn both_streams_skip_the_same_pause_intervals() -> Result<()> {

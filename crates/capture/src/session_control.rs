@@ -20,6 +20,8 @@ pub struct Status {
     pub elapsed: Duration,
     pub remaining: Duration,
     pub recording_path: Option<Arc<str>>,
+    pub transfer: Option<&'static str>,
+    pub overloaded: bool,
 }
 
 #[derive(Default)]
@@ -32,6 +34,8 @@ struct State {
     stop_requested: bool,
     microphone_muted: Option<bool>,
     recording_path: Option<Arc<str>>,
+    transfer: Option<&'static str>,
+    overloaded: bool,
 }
 
 #[derive(Debug)]
@@ -75,6 +79,8 @@ impl SessionControl {
             elapsed,
             remaining,
             recording_path: state.recording_path.clone(),
+            transfer: state.transfer,
+            overloaded: state.overloaded,
         }
     }
 
@@ -109,6 +115,14 @@ impl SessionControl {
 
     pub(crate) fn set_recording_path(&self, path: String) {
         self.state.lock().unwrap().recording_path = Some(path.into());
+    }
+
+    pub(crate) fn set_transfer(&self, transfer: &'static str) {
+        self.state.lock().unwrap().transfer = Some(transfer);
+    }
+
+    pub(crate) fn set_overloaded(&self, overloaded: bool) {
+        self.state.lock().unwrap().overloaded = overloaded;
     }
 
     pub(crate) fn countdown(&self) -> anyhow::Result<()> {

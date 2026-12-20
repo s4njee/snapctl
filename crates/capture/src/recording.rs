@@ -46,7 +46,8 @@ impl Codec {
             Self::H264 => ("h264enc", "x264enc", "h264", "high"),
             Self::Hevc => ("h265enc", "x265enc", "h265", "main"),
             Self::Hevc10 => ("h265enc", "x265enc", "h265", "main-10"),
-            Self::Av1 | Self::Av110 => ("av1enc", "svtav1enc", "av1", "main"),
+            Self::Av1 => ("av1enc", "av1enc", "av1", "main"),
+            Self::Av110 => ("av1enc", "svtav1enc", "av1", "main"),
         }
     }
 
@@ -326,6 +327,16 @@ impl Encoder {
                 }
             };
         }
+        if self.codec == Codec::Av1 {
+            let rate = match rate {
+                RateControl::Bitrate(kbps) => format!("end-usage=cbr target-bitrate={kbps}"),
+                RateControl::Quality(_) => {
+                    let quantizer = h26x + 7;
+                    format!("end-usage=q min-quantizer={quantizer} max-quantizer={quantizer}")
+                }
+            };
+            return format!("{rate} usage-profile=realtime cpu-used=9 lag-in-frames=0 threads=4");
+        }
         let rate = match (self.codec, rate) {
             (Codec::Av1 | Codec::Av110, RateControl::Bitrate(kbps)) => {
                 format!("target-bitrate={kbps}")
@@ -344,7 +355,9 @@ impl Encoder {
             Codec::Hevc | Codec::Hevc10 => {
                 format!("{rate} speed-preset=ultrafast tune=zerolatency")
             }
-            Codec::Av1 | Codec::Av110 => format!("{rate} preset=12"),
+            Codec::Av1 | Codec::Av110 => format!(
+                "{rate} preset=11 level-of-parallelism=2 parameters-string=lookahead=0:hierarchical-levels=2:enable-tf=0"
+            ),
         }
     }
 
