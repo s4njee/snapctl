@@ -678,6 +678,10 @@ impl CaptureBar {
                         format!("Source closed. Saved to {}", path.display())
                     }
                     CaptureOutcome::Complete => format!("Saved to {}", path.display()),
+                    #[cfg(target_os = "linux")]
+                    CaptureOutcome::SafelyStopped(reason) => {
+                        format!("{reason} Saved to {}", path.display())
+                    }
                 }))
             });
             cx.spawn(async move |this, cx| {
@@ -1092,7 +1096,10 @@ impl Render for CaptureBar {
                     true,
                 ),
                 Phase::Finalizing => (
-                    "Finishing the capture…".into(),
+                    status.storage_warning.map_or_else(
+                        || "Finishing the capture…".into(),
+                        |reason| format!("{reason} Saving the recording…"),
+                    ),
                     icons::CLOCK,
                     palette.muted,
                     false,

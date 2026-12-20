@@ -25,6 +25,8 @@ mod segments;
 pub use segments::RecordingInterrupted;
 #[cfg(target_os = "linux")]
 pub mod session_control;
+#[cfg(target_os = "linux")]
+pub mod storage;
 
 #[cfg(target_os = "linux")]
 #[derive(Default)]
@@ -41,6 +43,8 @@ pub struct LinuxOptions<'a> {
 pub enum CaptureOutcome {
     Complete,
     SourceEnded,
+    #[cfg(target_os = "linux")]
+    SafelyStopped(&'static str),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,7 +122,7 @@ impl Request {
         let stage = session.stage(container);
         match linux::capture(self, &stage, options) {
             Ok(outcome) => {
-                if let Err(error) = session.publish(&stage, &output, container) {
+                if let Err(error) = session.publish(&stage, &output, container, false) {
                     let path = session.segments_path();
                     return Err(error).with_context(|| {
                         format!(

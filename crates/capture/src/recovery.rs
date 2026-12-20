@@ -1,5 +1,8 @@
 //! Durable recording journals, independent of the selected output volume.
-use crate::recording::Container;
+use crate::{
+    recording::Container,
+    storage::{self, Destination},
+};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -49,6 +52,8 @@ impl FileIdentity {
 struct Manifest {
     version: u32,
     output: PathBuf,
+    #[serde(default)]
+    destination_identity: Option<Destination>,
     container: Container,
     audio_tracks: usize,
     closed_segments: Vec<u32>,
@@ -95,9 +100,13 @@ impl Session {
         let lock = File::create(directory.join("writer.lock"))?;
         lock.try_lock()?;
         let output = std::path::absolute(output)?;
+        let parent = output.parent().context("No recording output folder")?;
+        let destination_identity = Destination::identify(parent)?;
+        storage::reserve(directory, parent)?;
         Manifest {
             version: 1,
             output,
+            destination_identity: Some(destination_identity),
             container,
             audio_tracks: 0,
             closed_segments: Vec::new(),
@@ -144,10 +153,22 @@ impl Session {
         }
     }
 
-    pub(crate) fn publish(&self, input: &Path, output: &Path, container: Container) -> Result<()> {
+    pub(crate) fn publish(
+        &self,
+        input: &Path,
+        output: &Path,
+        container: Container,
+        prompted: bool,
+    ) -> Result<()> {
         verify(input, container)?;
         let parent = output.parent().context("No recording output folder")?;
         let mut manifest = Manifest::read(&self.directory)?;
+        if !prompted && let Some(identity) = manifest.destination_identity {
+            ensure!(
+                Destination::identify(parent)? == identity,
+                "The original output volume is unavailable"
+            );
+        }
         // A hard link is atomic and incurs no additional allocation on the same volume.
         manifest.publishing = Some((output.to_owned(), FileIdentity::read(input)?));
         manifest.write(&self.directory)?;
@@ -168,6 +189,23 @@ impl Session {
         File::open(parent)?.sync_all()?;
         Ok(())
     }
+}
+
+pub(crate) fn watch_paths(stage: &Path) -> Result<Option<(PathBuf, PathBuf, Destination)>> {
+    let directory = stage.parent().context("No recording working directory")?;
+    if !directory.join(MANIFEST).try_exists()? {
+        return Ok(None);
+    }
+    let manifest = Manifest::read(directory)?;
+    let Some(identity) = manifest.destination_identity else {
+        return Ok(None);
+    };
+    let output = manifest
+        .output
+        .parent()
+        .context("No recording output folder")?
+        .to_owned();
+    Ok(Some((directory.to_owned(), output, identity)))
 }
 
 /// Called by the muxer worker only after Gst reports the fragment closed.
@@ -192,7 +230,17 @@ pub(crate) fn checkpoint(stage: &Path, fragment: Option<&Path>, audio_tracks: us
             manifest.closed_segments.sort_unstable();
         }
     }
-    manifest.write(directory)
+    if let Err(error) = manifest.write(directory) {
+        if error
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|error| error.kind() == std::io::ErrorKind::StorageFull)
+        {
+            storage::release(directory);
+            return manifest.write(directory);
+        }
+        return Err(error);
+    }
+    Ok(())
 }
 
 #[derive(Clone)]
@@ -227,7 +275,7 @@ impl PendingRecording {
             .path()
             .join(format!("recovered.{}", container.extension()));
         crate::segments::assemble(&files, &assembled, manifest.audio_tracks, container)?;
-        session.publish(&assembled, &output, container)?;
+        session.publish(&assembled, &output, container, true)?;
         drop(working);
         session.retire();
         Ok(output)
@@ -254,6 +302,7 @@ pub fn pending() -> Result<Vec<PendingRecording>> {
                 return Ok(());
             };
             let manifest = Manifest::read(&directory)?;
+            storage::release(&directory);
             if manifest.is_published() || manifest.closed_segments.is_empty() {
                 session.retire();
                 return Ok(());

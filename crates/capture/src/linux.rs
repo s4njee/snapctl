@@ -1167,6 +1167,8 @@ fn run_configured(
     let mut stopping = None;
     let mut paused = false;
     let mut source_ended = false;
+    let mut safety_stop = None;
+    let mut storage = crate::storage::Watch::new(path)?;
     loop {
         let mut lost = revoked.load(Ordering::Acquire);
         if let Some(msg) = bus.timed_pop(gst::ClockTime::from_mseconds(25)) {
@@ -1292,10 +1294,20 @@ fn run_configured(
                 }
             }
         }
+        if first_frame.is_some()
+            && let Some(watcher) = &mut storage
+            && let Some(reason) = watcher.check()
+        {
+            safety_stop = Some(reason);
+            eprintln!("Stopping the recording safely. {reason}");
+            if let Some(control) = control {
+                control.set_storage_warning(reason);
+            }
+        }
         let time_limit = limit
             .zip(first_frame)
             .is_some_and(|(seconds, first)| first.elapsed() >= Duration::from_secs(seconds.into()));
-        if control.is_some_and(SessionControl::stopped) || time_limit {
+        if control.is_some_and(SessionControl::stopped) || time_limit || safety_stop.is_some() {
             if let Some(control) = control {
                 control.set_phase(Phase::Finalizing);
             }
@@ -1332,9 +1344,16 @@ fn run_configured(
     drop(s);
     drop(guard);
     if let Some(segments) = segments {
+        if storage.is_some()
+            && let Some(directory) = path.parent()
+        {
+            crate::storage::release(directory);
+        }
         segments.finish(path, audio.track_count())?;
     }
-    Ok(if source_ended {
+    Ok(if let Some(reason) = safety_stop {
+        CaptureOutcome::SafelyStopped(reason)
+    } else if source_ended {
         CaptureOutcome::SourceEnded
     } else {
         CaptureOutcome::Complete

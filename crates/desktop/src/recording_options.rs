@@ -53,6 +53,7 @@ struct Options {
     focus: FocusHandle,
     gpus: Vec<Gpu>,
     probe: Option<Result<String>>,
+    space: Option<(u64, u64)>,
     pending: Option<gpui::Task<()>>,
     error: Option<String>,
 }
@@ -83,6 +84,7 @@ pub fn open(cx: &mut App) {
                     focus,
                     gpus: Vec::new(),
                     probe: None,
+                    space: None,
                     pending: None,
                     error: None,
                 };
@@ -122,6 +124,7 @@ impl Options {
 
     fn check(&mut self, cx: &mut Context<Self>) {
         let settings = cx.global::<Settings>().0.clone();
+        let folder = crate::bar::capture_folder();
         self.probe = None;
         self.pending = Some(cx.spawn(async move |view, cx| {
             // Coalesce successive changes, such as clicking bitrate steps.
@@ -131,15 +134,20 @@ impl Options {
                 let devices = recording::gpus();
                 let result = recording::prepare(&settings, settings.preview(), false)
                     .map(|(encoder, _)| encoder.name());
-                (devices, result)
+                (
+                    devices,
+                    result,
+                    snapctl_capture::storage::estimate(&folder).ok(),
+                )
             });
-            let (devices, result) = worker.await;
+            let (devices, result, space) = worker.await;
             let _ = view.update(cx, |options, cx| {
                 match devices {
                     Ok(devices) => options.gpus = devices,
                     Err(error) => eprintln!("Discover recording GPUs. {error:#}"),
                 }
                 options.probe = Some(result);
+                options.space = space;
                 cx.notify();
             });
         }));
@@ -275,7 +283,19 @@ impl Render for Options {
                         div()
                             .text_color(palette.muted)
                             .child(format!("{estimate} · +0.5 MB/min with audio")),
-                    ),
+                    )
+                    .when_some(self.space, |status, (local, output)| {
+                        let gib = 1024_f64.powi(3);
+                        let per_minute = settings.estimated_mb_per_minute() * 1_000_000.;
+                        let low = (output as f64) < per_minute || (local as f64) < per_minute * 2.;
+                        let ink = if low { palette.warning } else { palette.muted };
+                        status.child(div().text_color(ink).child(format!(
+                            "{}{:.2} GiB free in output · {:.2} GiB free locally",
+                            if low { "Low disk space · " } else { "" },
+                            output as f64 / gib,
+                            local as f64 / gib,
+                        )))
+                    }),
             )
             .child(div().mt_2().child("Preset"))
             .child(row().children(Preset::ALL.map(|(preset, label)| {

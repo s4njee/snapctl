@@ -184,8 +184,14 @@ fn main() -> Result<()> {
     );
     #[cfg(target_os = "linux")]
     {
-        if req.capture_linux(output, options)? == snapctl_capture::CaptureOutcome::SourceEnded {
-            eprintln!("Source closed. Saved the recording so far.");
+        match req.capture_linux(output, options)? {
+            snapctl_capture::CaptureOutcome::SourceEnded => {
+                eprintln!("Source closed. Saved the recording so far.")
+            }
+            snapctl_capture::CaptureOutcome::SafelyStopped(reason) => {
+                eprintln!("{reason} Saved the recording so far.")
+            }
+            snapctl_capture::CaptureOutcome::Complete => {}
         }
         Ok(())
     }

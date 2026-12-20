@@ -24,6 +24,7 @@ pub struct Status {
     pub transfer: Option<&'static str>,
     pub overloaded: bool,
     pub microphone_unavailable: bool,
+    pub storage_warning: Option<&'static str>,
     pub software_offer: Option<Arc<str>>,
 }
 
@@ -38,6 +39,7 @@ struct State {
     microphone_muted: Option<bool>,
     microphone_device: Option<Option<String>>,
     microphone_unavailable: bool,
+    storage_warning: Option<&'static str>,
     recording_path: Option<Arc<str>>,
     transfer: Option<&'static str>,
     overloaded: bool,
@@ -89,6 +91,7 @@ impl SessionControl {
             transfer: state.transfer,
             overloaded: state.overloaded,
             microphone_unavailable: state.microphone_unavailable,
+            storage_warning: state.storage_warning,
             software_offer: state.software_offer.clone(),
         }
     }
@@ -177,6 +180,10 @@ impl SessionControl {
 
     pub(crate) fn set_transfer(&self, transfer: &'static str) {
         self.state.lock().unwrap().transfer = Some(transfer);
+    }
+
+    pub(crate) fn set_storage_warning(&self, reason: &'static str) {
+        self.state.lock().unwrap().storage_warning = Some(reason);
     }
 
     pub(crate) fn set_overloaded(&self, overloaded: bool) {
