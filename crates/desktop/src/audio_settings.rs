@@ -474,6 +474,7 @@ mod tests {
             device: Some("alsa_input.usb-test".into()),
             gain_db: 6,
             muted: true,
+            tracks: TrackLayout::Separate,
             playback: Some("alsa_output.test".into()),
         };
         first.save_to(&path)?;
