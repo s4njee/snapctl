@@ -146,7 +146,7 @@ impl Segments {
 
     fn join(&self, output: &Path, audio: bool) -> Result<()> {
         let track = if audio {
-            " fragments.audio_0 ! queue ! mux.audio_0"
+            " fragments.audio_0 ! queue name=joined_audio ! mux.audio_0"
         } else {
             ""
         };
@@ -177,6 +177,31 @@ impl Segments {
                         .to_str()
                         .context("GStreamer needs a UTF-8 output path")?,
                 );
+            if let Some(queue) = pipeline.by_name("joined_audio") {
+                let pad = queue.static_pad("sink").context("No joined Opus input")?;
+                let clock = std::sync::Mutex::new(AudioJoin::default());
+                pad.add_probe(gst::PadProbeType::BUFFER, move |_, info| {
+                    if let Some(buffer) = info.buffer_mut()
+                        && let Some(pts) = buffer.pts()
+                    {
+                        let duration = buffer
+                            .duration()
+                            .unwrap_or(gst::ClockTime::from_mseconds(20));
+                        let adjusted = clock.lock().unwrap().append(pts, duration);
+                        let Some(adjusted) = adjusted else {
+                            return gst::PadProbeReturn::Drop;
+                        };
+                        if adjusted != pts {
+                            let buffer = buffer.make_mut();
+                            buffer.set_pts(adjusted);
+                            if buffer.dts().is_some() {
+                                buffer.set_dts(adjusted);
+                            }
+                        }
+                    }
+                    gst::PadProbeReturn::Ok
+                });
+            }
             let bus = pipeline.bus().context("No fragment message bus")?;
             pipeline.set_state(gst::State::Playing)?;
             let mut size = 0;
@@ -202,5 +227,47 @@ impl Segments {
         })();
         let _ = pipeline.set_state(gst::State::Null);
         result
+    }
+}
+
+#[derive(Default)]
+struct AudioJoin {
+    end: Option<gst::ClockTime>,
+}
+
+impl AudioJoin {
+    fn append(&mut self, pts: gst::ClockTime, duration: gst::ClockTime) -> Option<gst::ClockTime> {
+        // Each fragment can contain overlapping Opus preroll for independent
+        // playback. Drop repeated packets when joining, and snap sub-packet
+        // overlaps caused by rounded fragment offsets to the previous end.
+        if self
+            .end
+            .is_some_and(|end| pts < end && end - pts >= duration / 2)
+        {
+            return None;
+        }
+        let pts = self.end.map_or(pts, |end| end.max(pts));
+        self.end = Some(pts + duration);
+        Some(pts)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn joined_audio_discards_repeated_preroll_and_keeps_next_packet() {
+        let ms = gst::ClockTime::from_mseconds;
+        let mut join = AudioJoin::default();
+        for pts in (3911..=4031).step_by(20) {
+            assert_eq!(join.append(ms(pts), ms(20)), Some(ms(pts)));
+        }
+        for repeated in [3967, 3987, 4007, 4027] {
+            assert_eq!(join.append(ms(repeated), ms(20)), None);
+        }
+        assert_eq!(join.append(ms(4047), ms(20)), Some(ms(4051)));
+        assert_eq!(join.append(ms(4067), ms(20)), Some(ms(4071)));
+        assert_eq!(join.append(ms(4111), ms(20)), Some(ms(4111)));
     }
 }
