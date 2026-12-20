@@ -1,6 +1,6 @@
 use crate::{
     Audio, CaptureOutcome, LinuxOptions, Request, Source,
-    audio::{AudioDevices, AudioInventory, gain_multiplier},
+    audio::{AudioDevices, AudioInventory, TrackLayout, gain_multiplier},
     recording::{self, Encoder, EncoderChoice, Resolution, Target},
     region_picker::{self, ApprovedRegion},
     segments::Segments,
@@ -579,8 +579,9 @@ fn drain_inputs(pipe: &gst::Pipeline) {
 
 #[derive(Default)]
 struct Inputs {
-    microphone: Option<String>,
+    microphone: Option<Microphone>,
     playback: Option<String>,
+    tracks: TrackLayout,
     gain_db: i32,
     muted: bool,
 }
@@ -590,16 +591,11 @@ impl Inputs {
         if request.seconds.is_none() || request.audio == Audio::Off {
             return Ok(Self::default());
         }
-        let audio = AudioInventory::query()?;
         let microphone = matches!(request.audio, Audio::Microphone | Audio::Both)
-            .then(|| {
-                audio
-                    .microphone(devices.microphone.as_deref())
-                    .map(str::to_owned)
-            })
-            .transpose()?;
+            .then(|| Microphone::new(devices.microphone));
         let playback = matches!(request.audio, Audio::System | Audio::Both)
             .then(|| {
+                let audio = AudioInventory::query()?;
                 audio
                     .monitor(devices.playback.as_deref())
                     .map(str::to_owned)
@@ -608,44 +604,231 @@ impl Inputs {
         Ok(Self {
             microphone,
             playback,
+            tracks: devices.tracks,
             gain_db: devices.microphone_gain_db,
             muted: devices.microphone_muted,
         })
     }
 
+    fn mixes(&self) -> bool {
+        self.tracks == TrackLayout::Mix && self.microphone.is_some() && self.playback.is_some()
+    }
+
+    fn titles(&self) -> &[&'static str] {
+        match (self.microphone.is_some(), self.playback.is_some()) {
+            (true, true) if self.mixes() => &["Mix"],
+            (true, true) => &["Microphone", "Playback"],
+            (true, false) => &["Microphone"],
+            (false, true) => &["Playback"],
+            (false, false) => &[],
+        }
+    }
+
+    fn track_count(&self) -> usize {
+        self.titles().len()
+    }
+
     fn recording_chain(&self, description: &mut String) {
-        // Backpressure audio after two seconds. Only the video ingest queue leaks.
-        let audio_queue = "max-size-buffers=256 max-size-bytes=4194304 max-size-time=2000000000";
-        let input = |name, queue, gain| {
+        const QUEUE: &str =
+            "queue max-size-buffers=256 max-size-bytes=4194304 max-size-time=2000000000";
+        let encode = |index| {
             format!(
-                " pulsesrc name={name} ! queue name={queue} {audio_queue} ! audioconvert ! audioresample ! audio/x-raw,rate=48000 ! volume name={gain} !"
+                " identity name=audio_clock_{index} ! opusenc ! taginject name=audio_title_{index} ! {QUEUE} ! mux.audio_{index}"
             )
         };
-        let mic = input("microphone", "mic_ingest", "mic_gain");
-        let playback = input("playback", "playback_ingest", "playback_gain");
-        let encode = format!(
-            " audioconvert ! identity name=audio_clock ! opusenc ! queue {audio_queue} ! mux.audio_0"
-        );
-        match (&self.microphone, &self.playback) {
-            (Some(_), Some(_)) => {
-                description.push_str(" audiomixer name=audio_mix start-time-selection=first !");
-                description.push_str(&encode);
-                for input in [mic, playback] {
-                    description.push_str(&input);
-                    description
-                        .push_str(" audio/x-raw,format=F32LE,rate=48000,channels=2 ! audio_mix.");
-                }
-            }
-            (Some(_), None) => {
-                description.push_str(&mic);
-                description.push_str(&encode);
-            }
-            (None, Some(_)) => {
-                description.push_str(&playback);
-                description.push_str(&encode);
-            }
-            (None, None) => {}
+        let mixing = self.mixes();
+        if mixing {
+            description
+                .push_str(" audiomixer name=audio_mix start-time-selection=first ! audioconvert !");
+            description.push_str(&encode(0));
         }
+        if let Some(microphone) = &self.microphone {
+            description.push_str(&format!(
+                " interaudiosrc channel={} buffer-time=100000000 latency-time=40000000 period-time=10000000 ! audio/x-raw,format=S16LE,rate=48000,channels=1,layout=interleaved ! {QUEUE} name=mic_ingest ! audioconvert ! volume name=mic_gain !",
+                microphone.channel
+            ));
+            if mixing {
+                description
+                    .push_str(" audio/x-raw,format=F32LE,rate=48000,channels=2 ! audio_mix.");
+            } else {
+                description.push_str(&encode(0));
+            }
+        }
+        if self.playback.is_some() {
+            description.push_str(&format!(
+                " pulsesrc name=playback ! {QUEUE} name=playback_ingest ! audioconvert ! audioresample ! audio/x-raw,rate=48000,channels=2 ! volume name=playback_gain !"
+            ));
+            if mixing {
+                description.push_str(" audio/x-raw,format=F32LE ! audio_mix.");
+            } else {
+                description.push_str(&encode(usize::from(self.microphone.is_some())));
+            }
+        }
+    }
+}
+
+struct Microphone {
+    target: Option<String>,
+    channel: String,
+}
+
+impl Microphone {
+    fn new(target: Option<String>) -> Self {
+        static IDS: AtomicU64 = AtomicU64::new(0);
+        let channel = format!("snapctl-mic-{}", IDS.fetch_add(1, Ordering::Relaxed));
+        Self { target, channel }
+    }
+
+    fn start(&self, control: Option<SessionControl>) -> MicrophoneWorker {
+        let stop = Arc::new(AtomicBool::new(false));
+        let done = stop.clone();
+        let mut target = self.target.clone();
+        let channel = self.channel.clone();
+        let thread = std::thread::spawn(move || {
+            let mut active: Option<MicrophoneStream> = None;
+            let mut available = true;
+            let started = Instant::now();
+            let mut next_attempt = Instant::now();
+            while !done.load(Ordering::Acquire) {
+                if let Some(next) = control.as_ref().and_then(SessionControl::microphone_device)
+                    && next != target
+                {
+                    target = next;
+                    active = None;
+                    next_attempt = Instant::now();
+                }
+                if active.as_ref().is_some_and(MicrophoneStream::failed) {
+                    active = None;
+                    next_attempt = Instant::now();
+                }
+                if active.is_none() && Instant::now() >= next_attempt {
+                    active = AudioInventory::query()
+                        .and_then(|inventory| {
+                            MicrophoneStream::open(
+                                &channel,
+                                inventory.microphone(target.as_deref())?,
+                            )
+                        })
+                        .ok();
+                    next_attempt = Instant::now() + Duration::from_millis(500);
+                }
+                let connected = active.as_ref().is_some_and(MicrophoneStream::ready);
+                if available != connected
+                    && (connected || started.elapsed() >= Duration::from_millis(250))
+                {
+                    available = connected;
+                    if let Some(control) = &control {
+                        control.set_microphone_unavailable(!available);
+                    }
+                    if !available {
+                        eprintln!(
+                            "Microphone unavailable. Recording silence on the microphone input."
+                        );
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(75));
+            }
+        });
+        MicrophoneWorker {
+            stop,
+            thread: Some(thread),
+        }
+    }
+}
+
+struct MicrophoneWorker {
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for MicrophoneWorker {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+struct MicrophoneStream {
+    pipeline: Pipeline,
+    route: Arc<std::sync::atomic::AtomicU8>,
+    opened: Instant,
+}
+
+impl MicrophoneStream {
+    fn open(channel: &str, target: &str) -> Result<Self> {
+        let pipeline = Pipeline(
+            gst::parse::launch(&format!(
+                "pulsesrc name=input latency-time=10000 ! audioconvert ! audioresample ! audio/x-raw,format=S16LE,rate=48000,channels=1 ! interaudiosink channel={channel} sync=false async=false"
+            ))?.downcast::<gst::Pipeline>().map_err(|_| anyhow::anyhow!("Invalid microphone pipeline"))?,
+        );
+        let source = pipeline
+            .0
+            .by_name("input")
+            .context("No microphone source")?;
+        source.set_property("device", target);
+        source.set_property(
+            "stream-properties",
+            gst::Structure::builder("props")
+                .field("node.dont-reconnect", "true")
+                .field("node.dont-fallback", "true")
+                .field("node.dont-move", "true")
+                .field("node.follow-default-target", "false")
+                .build(),
+        );
+        let route = Arc::new(std::sync::atomic::AtomicU8::new(0));
+        let target = target.to_owned();
+        let verify = move |source: &gst::Element| {
+            source
+                .property::<Option<String>>("current-device")
+                .as_deref()
+                == Some(target.as_str())
+        };
+        let notified = route.clone();
+        let verify_change = verify.clone();
+        source.connect_notify(Some("current-device"), move |source, _| {
+            if notified.load(Ordering::Acquire) == 1 && !verify_change(source) {
+                notified.store(2, Ordering::Release);
+            }
+        });
+        let verified = route.clone();
+        source
+            .static_pad("src")
+            .context("No microphone source pad")?
+            .add_probe(gst::PadProbeType::BUFFER, move |pad, _| {
+                let mut state = verified.load(Ordering::Acquire);
+                if state == 0
+                    && let Some(source) = pad.parent_element()
+                {
+                    state = if verify(&source) { 1 } else { 2 };
+                    verified.store(state, Ordering::Release);
+                }
+                if state == 1 {
+                    gst::PadProbeReturn::Ok
+                } else {
+                    gst::PadProbeReturn::Drop
+                }
+            });
+        pipeline.0.set_state(gst::State::Playing)?;
+        Ok(Self {
+            pipeline,
+            route,
+            opened: Instant::now(),
+        })
+    }
+
+    fn ready(&self) -> bool {
+        self.route.load(Ordering::Acquire) == 1
+    }
+
+    fn failed(&self) -> bool {
+        self.route.load(Ordering::Acquire) == 2
+            || (!self.ready() && self.opened.elapsed() > Duration::from_secs(3))
+            || self.pipeline.0.bus().is_some_and(|bus| {
+                bus.pop_filtered(&[gst::MessageType::Error, gst::MessageType::Eos])
+                    .is_some()
+            })
     }
 }
 
@@ -761,10 +944,14 @@ fn run_configured(
             .map_err(|_| anyhow::anyhow!("invalid pipeline"))?,
     );
     let pipe = &guard.0;
-    let element = |name| {
+    let element = |name: &str| {
         pipe.by_name(name)
             .with_context(|| format!("pipeline missing {name}"))
     };
+    for (index, title) in audio.titles().iter().enumerate() {
+        element(&format!("audio_title_{index}"))?
+            .set_property("tags", format!(r#"title=(string)"{title}""#));
+    }
     let mut segments = if recording.is_some() {
         Some(Segments::new(path, &element("mux")?)?)
     } else {
@@ -776,13 +963,8 @@ fn run_configured(
         None
     };
     // Keep headroom when two inputs are mixed at unity gain.
-    let headroom = if audio.microphone.is_some() && audio.playback.is_some() {
-        0.5
-    } else {
-        1.0
-    };
-    let mic_gain = if let Some(device) = &audio.microphone {
-        element("microphone")?.set_property("device", device);
+    let headroom = if audio.mixes() { 0.5 } else { 1.0 };
+    let mic_gain = if audio.microphone.is_some() {
         let gain = element("mic_gain")?;
         gain.set_property("volume", headroom * gain_multiplier(audio.gain_db));
         Some(gain)
@@ -842,10 +1024,10 @@ fn run_configured(
         }
         gst::PadProbeReturn::Ok
     });
-    if let Some(pad) = pipe
-        .by_name("audio_clock")
-        .and_then(|element| element.static_pad("src"))
-    {
+    for index in 0..audio.track_count() {
+        let pad = element(&format!("audio_clock_{index}"))?
+            .static_pad("src")
+            .context("No audio clock output")?;
         let audio_timeline = Arc::clone(&timeline);
         let audio_gate = Arc::clone(&gate);
         pad.add_probe(gst::PadProbeType::BUFFER, move |_, info| {
@@ -970,6 +1152,10 @@ fn run_configured(
         gain.set_property("mute", mic_muted);
     }
     pipe.set_state(gst::State::Playing)?;
+    let _microphone = audio
+        .microphone
+        .as_ref()
+        .map(|mic| mic.start(control.cloned()));
     let start = Instant::now();
     let mut first_frame = None;
     let mut overload = Overload::new(start);
@@ -1141,7 +1327,7 @@ fn run_configured(
     drop(s);
     drop(guard);
     if let Some(segments) = segments {
-        segments.finish(path, audio.microphone.is_some() || audio.playback.is_some())?;
+        segments.finish(path, audio.track_count())?;
     }
     Ok(if source_ended {
         CaptureOutcome::SourceEnded

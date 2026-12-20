@@ -128,12 +128,12 @@ impl Segments {
         }
     }
 
-    pub(crate) fn finish(mut self, output: &Path, audio: bool) -> Result<()> {
+    pub(crate) fn finish(mut self, output: &Path, audio_tracks: usize) -> Result<()> {
         self.closed.sort_unstable();
         let result = match self.closed.as_slice() {
             [] => bail!("The recorder did not finalize a segment"),
             [only] => fs::hard_link(only, output).context("Stage the recording"),
-            _ => self.join(output, audio),
+            _ => self.join(output, audio_tracks),
         };
         result.map_err(|error| {
             self.interrupted(
@@ -144,14 +144,16 @@ impl Segments {
         })
     }
 
-    fn join(&self, output: &Path, audio: bool) -> Result<()> {
-        let track = if audio {
-            " fragments.audio_0 ! queue name=joined_audio ! mux.audio_0"
-        } else {
-            ""
-        };
+    fn join(&self, output: &Path, audio_tracks: usize) -> Result<()> {
+        let tracks = (0..audio_tracks)
+            .map(|index| {
+                format!(
+                    " fragments.audio_{index} ! queue name=joined_audio_{index} ! mux.audio_{index}"
+                )
+            })
+            .collect::<String>();
         let pipeline = gst::parse::launch(&format!(
-            "splitmuxsrc name=fragments fragments.video_0 ! queue ! matroskamux name=mux ! filesink name=file{track}"
+            "splitmuxsrc name=fragments fragments.video_0 ! queue ! matroskamux name=mux ! filesink name=file{tracks}"
         ))?.downcast::<gst::Pipeline>().map_err(|_| anyhow::anyhow!("Invalid segment pipeline"))?;
         let result = (|| {
             let source = pipeline.by_name("fragments").context("No segment source")?;
@@ -177,8 +179,11 @@ impl Segments {
                         .to_str()
                         .context("GStreamer needs a UTF-8 output path")?,
                 );
-            if let Some(queue) = pipeline.by_name("joined_audio") {
-                let pad = queue.static_pad("sink").context("No joined Opus input")?;
+            for index in 0..audio_tracks {
+                let pad = pipeline
+                    .by_name(&format!("joined_audio_{index}"))
+                    .and_then(|queue| queue.static_pad("sink"))
+                    .context("No joined Opus input")?;
                 let clock = std::sync::Mutex::new(AudioJoin::default());
                 pad.add_probe(gst::PadProbeType::BUFFER, move |_, info| {
                     if let Some(buffer) = info.buffer_mut()

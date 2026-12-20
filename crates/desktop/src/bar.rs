@@ -91,7 +91,9 @@ impl CaptureCommand {
 
 #[cfg(target_os = "linux")]
 pub fn update_microphone_mute(cx: &mut gpui::App) {
-    let muted = cx.global::<crate::audio_settings::AudioSettings>().muted();
+    let devices = cx
+        .global::<crate::audio_settings::AudioSettings>()
+        .devices();
     for bar in cx
         .windows()
         .into_iter()
@@ -99,7 +101,8 @@ pub fn update_microphone_mute(cx: &mut gpui::App) {
     {
         let _ = bar.update(cx, |bar, _, cx| {
             if let Some(control) = &bar.control {
-                control.set_microphone_muted(muted);
+                control.set_microphone_muted(devices.microphone_muted);
+                control.set_microphone_device(devices.microphone.clone());
             }
             cx.notify();
         });
@@ -451,6 +454,11 @@ impl CaptureBar {
             }
             return;
         }
+        #[cfg(target_os = "linux")]
+        if button == Input {
+            cx.defer(crate::audio_settings::open);
+            return;
+        }
         if self.busy {
             return;
         }
@@ -458,11 +466,6 @@ impl CaptureBar {
         if button == Delay {
             self.delay_index = (self.delay_index + 1) % DELAYS.len();
             cx.notify();
-            return;
-        }
-        #[cfg(target_os = "linux")]
-        if button == Input {
-            cx.defer(crate::audio_settings::open);
             return;
         }
         #[cfg(target_os = "linux")]
@@ -895,7 +898,7 @@ impl CaptureBar {
             .map_or(disabled, |session| match control {
                 Start => session.status().phase == Phase::Finalizing,
                 Pause => !matches!(session.status().phase, Phase::Recording | Phase::Paused),
-                Mute => false,
+                Mute | Input => false,
                 UseSoftware => session.status().phase != Phase::ConfirmingSoftware,
                 _ => disabled,
             });
@@ -1032,6 +1035,21 @@ impl Render for CaptureBar {
                     "Capturing screenshot…".into(),
                     icons::CAMERA,
                     palette.accent,
+                    false,
+                ),
+                Phase::Recording | Phase::Paused if status.microphone_unavailable => (
+                    format!(
+                        "{} {:02}:{:02} · Microphone unavailable. Recording silence.",
+                        if status.phase == Phase::Paused {
+                            "Paused"
+                        } else {
+                            "Recording"
+                        },
+                        time / 60,
+                        time % 60
+                    ),
+                    icons::ERROR,
+                    palette.warning,
                     false,
                 ),
                 Phase::Recording if status.overloaded => (
@@ -1228,7 +1246,10 @@ impl Render for CaptureBar {
                                                             request.audio,
                                                             Audio::Microphone | Audio::Both
                                                         ),
-                                                        |row| row.child(self.button(Mute, cx)),
+                                                        |row| {
+                                                            row.child(self.button(Input, cx))
+                                                                .child(self.button(Mute, cx))
+                                                        },
                                                     )
                                                     .child(self.button(Pause, cx));
                                             }

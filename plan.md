@@ -78,6 +78,8 @@ The RX 9070 XT drove the physical Plasma session. The Radeon 610M alone rendered
 
 The Radeon 610M rejected AV1 before capture and the fallback prompt showed the higher CPU cost and the proposed H.264 format. Cancelling created no clip. Approving preserved the chosen window and saved an 8.33-second software H.264 recording. A generated encoder error published the already closed fragment and left the interrupted fragment private. The recovered fragment reached end of stream through the Matroska demuxer and H.264 parser. A normal nine-second segmented Wayland recording remuxed to one playable H.264 and Opus file with a maximum audio packet gap of 21 ms. Joining removes overlapping Opus preroll so segment transitions keep increasing timestamps.
 
+An 11-second Wayland recording contained a mono 440 Hz microphone track and stereo playback with 880 Hz on the left and 1320 Hz on the right. Disconnecting the pinned microphone produced silence on that track. Reconnecting it restored the tone while both playback channels continued. In a second capture, both audio tracks stayed within 20 ms of the video at the end after two pause and resume cycles.
+
 ## Product and design
 
 The capture bar has two modes, **Screenshot** and **Record**. Both show Display, Window and Region, a thumbnail of the approved source, a delay control and one primary action. Record adds microphone, system sound and a compact quality selector. Show the active encoder and estimated disk use under Details. Save the last settings independently for each mode.
@@ -157,7 +159,7 @@ Use the current local `xcalibur` working tree as the visual reference. The live 
 
 - [x] **E07.1** As a narrator, I can choose Off, Follow default or a named input from a live device list. Display a test meter, gain, mute and clipping warning. Restore a named device by persistent identity and distinguish two identical model names.
 - [x] **E07.2** As a user, I can record silence, mic only, system audio only or both. Select the playback source separately, preview levels and exclude app sounds where possible. Start with both sources off and show active audio sources throughout recording.
-- [ ] **E07.3** As an editor, I can save a mix or separate tracks in supported containers. Verify channel mapping, track labels and sync after repeated pauses. A disconnected pinned mic produces a warning and silence until I reconnect or choose another input.
+- [x] **E07.3** As an editor, I can save a mix or separate tracks in supported containers. Verify channel mapping, track labels and sync after repeated pauses. A disconnected pinned mic produces a warning and silence until I reconnect or choose another input.
 
 ### E08 · Reliable files and local history — M1 and M3
 

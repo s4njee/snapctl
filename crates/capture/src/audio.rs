@@ -1,7 +1,7 @@
 //! Linux inputs advertised by the desktop's PulseAudio-compatible audio server.
 
 use anyhow::{Context, Result, ensure};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::process::Command;
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -20,12 +20,20 @@ pub struct AudioInventory {
     pub default_playback: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TrackLayout {
+    #[default]
+    Mix,
+    Separate,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct AudioDevices {
     pub microphone: Option<String>,
     pub playback: Option<String>,
     pub microphone_gain_db: i32,
     pub microphone_muted: bool,
+    pub tracks: TrackLayout,
 }
 
 impl AudioInventory {

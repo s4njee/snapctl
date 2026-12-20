@@ -5,7 +5,7 @@ use gpui::{
     Window, WindowBounds, WindowOptions, div, prelude::*, px,
 };
 use serde::{Deserialize, Serialize};
-use snapctl_capture::audio::{AudioDevices, AudioInventory, measure_audio};
+use snapctl_capture::audio::{AudioDevices, AudioInventory, TrackLayout, measure_audio};
 use std::{io::Write, path::PathBuf, time::Duration};
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -15,6 +15,7 @@ pub struct AudioSettings {
     playback: Option<String>,
     gain_db: i32,
     muted: bool,
+    tracks: TrackLayout,
 }
 
 impl Global for AudioSettings {}
@@ -62,6 +63,7 @@ impl AudioSettings {
             microphone_gain_db: self.gain_db,
             microphone_muted: self.muted,
             playback: self.playback.clone(),
+            tracks: self.tracks,
         }
     }
 
@@ -181,9 +183,9 @@ impl InputWindow {
 
     fn change(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut AudioSettings)) {
         let mut microphone = cx.global::<AudioSettings>().clone();
-        let previously_muted = microphone.muted;
+        let before = microphone.clone();
         change(&mut microphone);
-        if microphone.muted != previously_muted {
+        if microphone.muted != before.muted || microphone.device != before.device {
             cx.defer(crate::bar::update_microphone_mute);
         }
         self.peak = None;
@@ -326,6 +328,30 @@ impl Render for InputWindow {
                         })
                     }),
                 ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child("When recording both")
+                    .children(
+                        [
+                            (TrackLayout::Mix, "Mix"),
+                            (TrackLayout::Separate, "Separate tracks"),
+                        ]
+                        .map(|(layout, label)| {
+                            button(
+                                label,
+                                label,
+                                microphone.tracks == layout,
+                                cx,
+                                move |panel, cx| {
+                                    panel.change(cx, |settings| settings.tracks = layout);
+                                },
+                            )
+                        }),
+                    ),
             )
             .child(devices)
             .when(kind == DeviceKind::Mic, |body| {

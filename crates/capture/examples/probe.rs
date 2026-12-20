@@ -117,6 +117,10 @@ fn main() -> Result<()> {
             Some("--mic") => req.audio = Audio::Microphone,
             Some("--playback") => req.audio = Audio::System,
             #[cfg(target_os = "linux")]
+            Some("--separate-audio") => {
+                options.devices.tracks = snapctl_capture::audio::TrackLayout::Separate
+            }
+            #[cfg(target_os = "linux")]
             Some("--both") => req.audio = Audio::Both,
             #[cfg(target_os = "linux")]
             Some("--mic-device") => {

@@ -23,6 +23,7 @@ pub struct Status {
     pub recording_path: Option<Arc<str>>,
     pub transfer: Option<&'static str>,
     pub overloaded: bool,
+    pub microphone_unavailable: bool,
     pub software_offer: Option<Arc<str>>,
 }
 
@@ -35,6 +36,8 @@ struct State {
     pause_requested: bool,
     stop_requested: bool,
     microphone_muted: Option<bool>,
+    microphone_device: Option<Option<String>>,
+    microphone_unavailable: bool,
     recording_path: Option<Arc<str>>,
     transfer: Option<&'static str>,
     overloaded: bool,
@@ -85,6 +88,7 @@ impl SessionControl {
             recording_path: state.recording_path.clone(),
             transfer: state.transfer,
             overloaded: state.overloaded,
+            microphone_unavailable: state.microphone_unavailable,
             software_offer: state.software_offer.clone(),
         }
     }
@@ -141,6 +145,18 @@ impl SessionControl {
 
     pub fn set_microphone_muted(&self, muted: bool) {
         self.state.lock().unwrap().microphone_muted = Some(muted);
+    }
+
+    pub fn set_microphone_device(&self, device: Option<String>) {
+        self.state.lock().unwrap().microphone_device = Some(device);
+    }
+
+    pub(crate) fn microphone_device(&self) -> Option<Option<String>> {
+        self.state.lock().unwrap().microphone_device.clone()
+    }
+
+    pub(crate) fn set_microphone_unavailable(&self, unavailable: bool) {
+        self.state.lock().unwrap().microphone_unavailable = unavailable;
     }
 
     pub(crate) fn microphone_muted(&self) -> Option<bool> {
