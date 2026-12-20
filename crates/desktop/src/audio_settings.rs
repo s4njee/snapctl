@@ -64,6 +64,15 @@ impl AudioSettings {
             playback: self.playback.clone(),
         }
     }
+
+    pub fn muted(&self) -> bool {
+        self.muted
+    }
+
+    pub fn toggle_mute(&mut self) -> anyhow::Result<()> {
+        self.muted = !self.muted;
+        self.save()
+    }
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -172,7 +181,11 @@ impl InputWindow {
 
     fn change(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut AudioSettings)) {
         let mut microphone = cx.global::<AudioSettings>().clone();
+        let previously_muted = microphone.muted;
         change(&mut microphone);
+        if microphone.muted != previously_muted {
+            cx.defer(crate::bar::update_microphone_mute);
+        }
         self.peak = None;
         self.feedback = match microphone.save() {
             Ok(()) => None,

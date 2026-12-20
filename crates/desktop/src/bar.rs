@@ -27,6 +27,81 @@ enum Notice {
     Error(String),
 }
 
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy)]
+pub enum CaptureCommand {
+    Screenshot,
+    StartRecording,
+    ToggleRecording,
+    Pause,
+    Stop,
+    MuteMicrophone,
+}
+
+#[cfg(target_os = "linux")]
+impl CaptureCommand {
+    pub fn dispatch(self, cx: &mut gpui::App) {
+        let find_bar = |cx: &gpui::App| {
+            cx.windows()
+                .into_iter()
+                .find_map(|window| window.downcast::<CaptureBar>())
+        };
+        if matches!(self, Self::MuteMicrophone) {
+            let error = cx
+                .global_mut::<crate::audio_settings::AudioSettings>()
+                .toggle_mute()
+                .err();
+            update_microphone_mute(cx);
+            if let Some(error) = error
+                && let Some(bar) = find_bar(cx)
+            {
+                let _ = bar.update(cx, |view, _, cx| {
+                    view.show_error(format!("Could not remember microphone mute. {error}"), cx)
+                });
+            }
+            return;
+        }
+        if find_bar(cx).is_none()
+            && matches!(
+                self,
+                Self::Screenshot | Self::StartRecording | Self::ToggleRecording
+            )
+        {
+            crate::show(cx);
+        }
+        if let Some(bar) = find_bar(cx) {
+            let _ = bar.update(cx, |view, window, cx| match self {
+                Self::Screenshot => view.start_from_command(false, window, cx),
+                Self::ToggleRecording if view.busy && view.choices.recording => view.stop(),
+                Self::StartRecording | Self::ToggleRecording => {
+                    view.start_from_command(true, window, cx)
+                }
+                Self::Pause if view.choices.recording => view.toggle_pause(),
+                Self::Stop => view.stop(),
+                Self::Pause | Self::MuteMicrophone => {}
+            });
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn update_microphone_mute(cx: &mut gpui::App) {
+    let muted = cx.global::<crate::audio_settings::AudioSettings>().muted();
+    for bar in cx
+        .windows()
+        .into_iter()
+        .filter_map(|window| window.downcast::<CaptureBar>())
+    {
+        let _ = bar.update(cx, |bar, _, cx| {
+            if let Some(control) = &bar.control {
+                control.set_microphone_muted(muted);
+            }
+            cx.notify();
+        });
+    }
+    cx.refresh_windows();
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Control {
     Screenshot,
@@ -58,6 +133,8 @@ enum Control {
     ShotFormat,
     #[cfg(target_os = "linux")]
     ShotOptions,
+    #[cfg(target_os = "linux")]
+    Mute,
     #[cfg(target_os = "linux")]
     Pause,
     Start,
@@ -95,6 +172,8 @@ const CONTROLS: &[Control] = &[
     ShotFormat,
     #[cfg(target_os = "linux")]
     ShotOptions,
+    #[cfg(target_os = "linux")]
+    Mute,
     #[cfg(target_os = "linux")]
     Pause,
     Start,
@@ -151,8 +230,8 @@ impl Choices {
             #[cfg(target_os = "linux")]
             Cursor => self.include_cursor = !self.include_cursor,
             #[cfg(target_os = "linux")]
-            Input | Delay | Pause | Appearance | CopyShot | SaveShot | BothShot | ShotFormat
-            | ShotOptions => (),
+            Input | Delay | Mute | Pause | Appearance | CopyShot | SaveShot | BothShot
+            | ShotFormat | ShotOptions => (),
             Hide | Start => (),
         }
     }
@@ -223,7 +302,7 @@ impl CaptureBar {
     }
 
     #[cfg(target_os = "linux")]
-    pub fn start_from_tray(
+    fn start_from_command(
         &mut self,
         recording: bool,
         window: &mut GpuiWindow,
@@ -317,6 +396,11 @@ impl CaptureBar {
     ) {
         if button == Hide {
             window.minimize_window();
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        if button == Mute {
+            cx.defer(|cx| CaptureCommand::MuteMicrophone.dispatch(cx));
             return;
         }
         #[cfg(target_os = "linux")]
@@ -664,6 +748,11 @@ impl CaptureBar {
             #[cfg(target_os = "linux")]
             Appearance => ("Appearance", Some(icons::APPEARANCE), false),
             #[cfg(target_os = "linux")]
+            Mute => {
+                let muted = cx.global::<crate::audio_settings::AudioSettings>().muted();
+                (if muted { "Unmute mic" } else { "Mute mic" }, None, muted)
+            }
+            #[cfg(target_os = "linux")]
             Pause => (
                 if self
                     .control
@@ -705,6 +794,7 @@ impl CaptureBar {
             .map_or(disabled, |session| match control {
                 Start => session.status().phase == Phase::Finalizing,
                 Pause => !matches!(session.status().phase, Phase::Recording | Phase::Paused),
+                Mute => false,
                 _ => disabled,
             });
         let primary = control == Start && !disabled;
@@ -972,7 +1062,15 @@ impl Render for CaptureBar {
                                         #[cfg(target_os = "linux")]
                                         {
                                             if self.choices.recording {
-                                                return row.child(self.button(Pause, cx));
+                                                return row
+                                                    .when(
+                                                        matches!(
+                                                            request.audio,
+                                                            Audio::Microphone | Audio::Both
+                                                        ),
+                                                        |row| row.child(self.button(Mute, cx)),
+                                                    )
+                                                    .child(self.button(Pause, cx));
                                             }
                                         }
                                         row

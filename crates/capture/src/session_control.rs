@@ -28,6 +28,7 @@ struct State {
     countdown_end: Option<Instant>,
     pause_requested: bool,
     stop_requested: bool,
+    microphone_muted: Option<bool>,
 }
 
 #[derive(Debug)]
@@ -84,6 +85,14 @@ impl SessionControl {
 
     pub fn stop(&self) {
         self.state.lock().unwrap().stop_requested = true;
+    }
+
+    pub fn set_microphone_muted(&self, muted: bool) {
+        self.state.lock().unwrap().microphone_muted = Some(muted);
+    }
+
+    pub(crate) fn microphone_muted(&self) -> Option<bool> {
+        self.state.lock().unwrap().microphone_muted
     }
 
     pub(crate) fn stopped(&self) -> bool {

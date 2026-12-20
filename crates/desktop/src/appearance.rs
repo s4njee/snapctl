@@ -364,17 +364,28 @@ impl Render for Appearance {
                 cx,
                 |panel, cx| panel.change(cx, |p| p.reduce_motion = !p.reduce_motion),
             )))
-            .child(row().child(choice(
-                "Reset appearance",
-                false,
-                None,
-                true,
-                cx,
-                |panel, cx| {
-                    panel.hex = format!("{DEFAULT_ACCENT:06X}");
-                    panel.change(cx, |p| *p = Preferences::default());
-                },
-            )))
+            .child(
+                row()
+                    .child(choice(
+                        "Reset appearance",
+                        false,
+                        None,
+                        true,
+                        cx,
+                        |panel, cx| {
+                            panel.hex = format!("{DEFAULT_ACCENT:06X}");
+                            panel.change(cx, |p| *p = Preferences::default());
+                        },
+                    ))
+                    .child(choice(
+                        "Keyboard shortcuts…",
+                        false,
+                        None,
+                        true,
+                        cx,
+                        |_, cx| cx.defer(crate::shortcuts::open),
+                    )),
+            )
             .when_some(self.message.clone(), |pane, message| {
                 pane.child(div().text_color(palette.muted).child(message))
             })

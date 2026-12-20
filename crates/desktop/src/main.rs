@@ -14,6 +14,8 @@ mod screenshot;
 mod screenshot_options;
 #[cfg(target_os = "linux")]
 mod screenshot_preview;
+#[cfg(target_os = "linux")]
+mod shortcuts;
 mod theme;
 #[cfg(target_os = "linux")]
 mod tray;
@@ -72,6 +74,7 @@ fn main() {
         show(cx);
         #[cfg(target_os = "linux")]
         if !smoke {
+            shortcuts::install(cx);
             tray::install(cx, argument.as_deref() == Some("--autostart"));
         }
         if smoke {

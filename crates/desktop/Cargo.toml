@@ -11,7 +11,7 @@ snapctl-capture = { path = "../capture" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 arboard = { version = "3.7", features = ["wayland-data-control"] }
-ashpd = { version = "0.13", default-features = false, features = ["async-io", "open_uri", "settings"] }
+ashpd = { version = "0.13", default-features = false, features = ["async-io", "global_shortcuts", "open_uri", "settings"] }
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 futures-lite = "2"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "avif"] }

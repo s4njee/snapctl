@@ -1,4 +1,7 @@
-use crate::{bar::CaptureBar, show};
+use crate::{
+    bar::{CaptureBar, CaptureCommand},
+    show,
+};
 use anyhow::{Context as _, Result, ensure};
 use async_channel::Sender;
 use gpui::{App, Global};
@@ -18,12 +21,10 @@ impl Global for TrayState {}
 #[derive(Clone, Copy)]
 enum Command {
     Open,
-    Screenshot,
-    Record,
+    Capture(CaptureCommand),
     Recents,
     Appearance,
-    Pause,
-    Stop,
+    Shortcuts,
     LaunchAtLogin(bool),
     Quit,
     Offline,
@@ -67,12 +68,23 @@ impl Tray for CaptureTray {
         };
         vec![
             item("Open Capture Bar", Command::Open),
-            item("Take Screenshot", Command::Screenshot),
-            item("Start Recording", Command::Record),
-            item("Pause or Resume", Command::Pause),
-            item("Stop Capture", Command::Stop),
+            item(
+                "Take Screenshot",
+                Command::Capture(CaptureCommand::Screenshot),
+            ),
+            item(
+                "Start Recording",
+                Command::Capture(CaptureCommand::StartRecording),
+            ),
+            item("Pause or Resume", Command::Capture(CaptureCommand::Pause)),
+            item("Stop Capture", Command::Capture(CaptureCommand::Stop)),
+            item(
+                "Toggle Microphone Mute",
+                Command::Capture(CaptureCommand::MuteMicrophone),
+            ),
             item("Recent Captures", Command::Recents),
             item("Appearance…", Command::Appearance),
+            item("Keyboard Shortcuts…", Command::Shortcuts),
             MenuItem::Separator,
             CheckmarkItem {
                 label: "Launch at Login".into(),
@@ -152,30 +164,10 @@ fn bar(app: &App) -> Option<gpui::WindowHandle<CaptureBar>> {
 fn dispatch(app: &mut App, command: Command) {
     match command {
         Command::Open => show(app),
-        Command::Screenshot | Command::Record => {
-            if bar(app).is_none() {
-                show(app);
-            }
-            if let Some(window) = bar(app) {
-                let recording = matches!(command, Command::Record);
-                let _ = window.update(app, |view, window, cx| {
-                    view.start_from_tray(recording, window, cx)
-                });
-            }
-        }
+        Command::Capture(command) => command.dispatch(app),
         Command::Recents => crate::recents::open(app),
         Command::Appearance => crate::appearance::open(app),
-        Command::Pause | Command::Stop => {
-            if let Some(window) = bar(app) {
-                let _ = window.update(app, |view, _, _| {
-                    if matches!(command, Command::Pause) {
-                        view.toggle_pause();
-                    } else {
-                        view.stop();
-                    }
-                });
-            }
-        }
+        Command::Shortcuts => crate::shortcuts::open(app),
         Command::Quit => {
             if let Some(window) = bar(app) {
                 let _ = window.update(app, |view, window, cx| view.request_quit(window, cx));
@@ -215,6 +207,20 @@ fn set_autostart(enabled: bool) -> Result<()> {
 }
 
 fn write_autostart(path: &Path, executable: &Path) -> Result<()> {
+    let entry = desktop_exec(executable)?;
+    let parent = path.parent().context("No autostart directory")?;
+    std::fs::create_dir_all(parent)?;
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    write!(
+        file,
+        "[Desktop Entry]\nType=Application\nName=Snapctl\nIcon=camera-photo\nExec=\"{entry}\" --autostart\nTerminal=false\n"
+    )?;
+    file.flush()?;
+    file.persist(path)?;
+    Ok(())
+}
+
+pub(crate) fn desktop_exec(executable: &Path) -> Result<String> {
     let executable = executable
         .to_str()
         .context("The executable path is not UTF-8")?;
@@ -234,16 +240,7 @@ fn write_autostart(path: &Path, executable: &Path) -> Result<()> {
             _ => entry.push(character),
         }
     }
-    let parent = path.parent().context("No autostart directory")?;
-    std::fs::create_dir_all(parent)?;
-    let mut file = tempfile::NamedTempFile::new_in(parent)?;
-    write!(
-        file,
-        "[Desktop Entry]\nType=Application\nName=Snapctl\nIcon=camera-photo\nExec=\"{entry}\" --autostart\nTerminal=false\n"
-    )?;
-    file.flush()?;
-    file.persist(path)?;
-    Ok(())
+    Ok(entry)
 }
 
 #[cfg(test)]

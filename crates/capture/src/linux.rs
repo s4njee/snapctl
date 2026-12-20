@@ -511,11 +511,14 @@ fn run(
     } else {
         1.0
     };
-    if let Some(device) = &audio.microphone {
+    let mic_gain = if let Some(device) = &audio.microphone {
         element("microphone")?.set_property("device", device);
-        element("mic_gain")?.set_property("volume", headroom * gain_multiplier(audio.gain_db));
-        element("mic_gain")?.set_property("mute", audio.muted);
-    }
+        let gain = element("mic_gain")?;
+        gain.set_property("volume", headroom * gain_multiplier(audio.gain_db));
+        Some(gain)
+    } else {
+        None
+    };
     if let Some(device) = &audio.playback {
         element("playback")?.set_property("device", device);
         element("playback_gain")?.set_property("volume", headroom);
@@ -623,6 +626,12 @@ fn run(
     if let Some(control) = control {
         control.countdown()?;
     }
+    let mut mic_muted = control
+        .and_then(SessionControl::microphone_muted)
+        .unwrap_or(audio.muted);
+    if let Some(gain) = &mic_gain {
+        gain.set_property("mute", mic_muted);
+    }
     pipe.set_state(gst::State::Playing)?;
     let start = Instant::now();
     let mut first_frame = None;
@@ -680,6 +689,13 @@ fn run(
             continue;
         }
         if let Some(control) = control {
+            if let Some(gain) = &mic_gain
+                && let Some(muted) = control.microphone_muted()
+                && muted != mic_muted
+            {
+                gain.set_property("mute", muted);
+                mic_muted = muted;
+            }
             if control.stopped() && first_frame.is_none() {
                 return Err(CaptureCancelled.into());
             }
