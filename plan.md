@@ -70,6 +70,8 @@ Plasma Wayland reported a canceled global shortcut request. A duplicate chord wa
 
 Linux live audio used a temporary PipeWire microphone-class source and a separate playback monitor. FFmpeg decoded the 440 Hz microphone tone and 880 Hz playback tone in separate recordings, with the other tone below 0.01% of the selected tone's amplitude. The input test measured −17.5 dBFS, verified a 6 dB gain change, and confirmed silence when muted. A missing default microphone returned an error without falling back to monitor audio. No physical microphone was available. With Both selected, the five-second Opus track contained both tones. With Off selected, FFprobe reported no audio track. A recording with a three-second countdown and two two-second pauses produced 153 H.264 frames and 251 Opus packets in 5.010 seconds. The largest video packet gap was 132 ms, the largest audio packet gap was 20 ms, and the final audio and video packet timestamps were within 2 ms. In a second recording, Keep Capturing left the session paused, and Stop and Quit saved a playable H.264 and Opus clip before the app exited.
 
+The recording settings panel resolved Auto to the RX 9070 XT and distinguished Software from a named GPU. FFprobe decoded H.264 High, 8- and 10-bit HEVC, and 8- and 10-bit AV1 from the discrete GPU and the software encoders. The Radeon 610M encoded H.264 and HEVC and reported AV1 unavailable before recording. Plasma Wayland produced 61 decoded 10-bit AV1 frames from the generated window at 520×320 with the RX 9070 XT and DMA-BUF input.
+
 ## Product and design
 
 The capture bar has two modes, **Screenshot** and **Record**. Both show Display, Window and Region, a thumbnail of the approved source, a delay control and one primary action. Record adds microphone, system sound and a compact quality selector. Show the active encoder and estimated disk use under Details. Save the last settings independently for each mode.
@@ -140,7 +142,7 @@ Use the current local `xcalibur` working tree as the visual reference. The live 
 
 ### E06 · Hardware recording and quality — M1
 
-- [ ] **E06.1** As a user, I can choose Auto, a named GPU or Software and see the actual path before recording. On this workstation prefer the 9070 XT. Probe a short encode for each requested codec, profile, bit depth, size and frame rate. Invalidate cached results after driver, device or build changes.
+- [x] **E06.1** As a user, I can choose Auto, a named GPU or Software and see the actual path before recording. On this workstation prefer the 9070 XT. Probe a short encode for each requested codec, profile, bit depth, size and frame rate. Invalidate cached results after driver, device or build changes.
 - [ ] **E06.2** As a user, I can choose source size, 1080p, 1440p or 4K, 24/30/60 fps, and quality or target bitrate. Offer Compatible, Balanced and Small file presets. Estimate file size and warn about unavailable combinations before starting.
 - [ ] **E06.3** As a user, I can record while the desktop is busy. Negotiate [PipeWire DMA-BUFs](https://docs.pipewire.org/devel/page_dma_buf.html) and VA-API import, test both GPUs as the display owner, and report any staging copies. Bound queues, drop late video before audio and surface sustained overload.
 - [ ] **E06.4** As a user, I can decide whether to allow software fallback. Show the revised CPU cost and format before starting. If the encoder fails mid-session, preserve completed segments and offer a new recording with compatible settings.

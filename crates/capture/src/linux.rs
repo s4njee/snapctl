@@ -1,6 +1,7 @@
 use crate::{
-    Audio, CaptureOutcome, LinuxOptions, RegionPrompt, Request, Source,
+    Audio, CaptureOutcome, LinuxOptions, Request, Source,
     audio::{AudioDevices, AudioInventory, gain_multiplier},
+    recording::{self, Encoder, Target},
     region_picker::{self, ApprovedRegion},
     session_control::{CaptureCancelled, Phase, SessionControl},
 };
@@ -11,6 +12,7 @@ use ashpd::desktop::{
 };
 use futures_lite::{StreamExt, future};
 use gst::prelude::*;
+use snapctl_core::region::FrameSize;
 use std::{
     os::fd::AsRawFd,
     path::Path,
@@ -36,48 +38,52 @@ impl PreviousSource {
 
 pub fn capture(request: Request, path: &Path, options: LinuxOptions<'_>) -> Result<CaptureOutcome> {
     gst::init()?;
-    let LinuxOptions {
-        previous,
-        devices,
-        control,
-        include_cursor,
-        region_selector,
-    } = options;
-    let audio = Inputs::resolve(request, devices)?;
+    let audio = Inputs::resolve(request, options.devices.clone())?;
     if let Source::XWindow(id) = request.source {
         ensure!(id != 0, "expected a specific X11 window");
+        let source = format!(
+            "ximagesrc xid={id} show-pointer={} use-damage=false name=source ! video/x-raw,framerate=30/1",
+            options.include_cursor
+        );
+        let revoked = AtomicBool::new(false);
+        let control = options.control.as_ref();
+        let recording = request
+            .seconds
+            .map(|_| {
+                let size = source_size(&source, &revoked, control)?;
+                RecordingPlan::prepare(request, &options.recording, size, None)
+            })
+            .transpose()?;
         return run(
             request,
             path,
-            &format!(
-                "ximagesrc xid={id} show-pointer={include_cursor} use-damage=false name=source ! video/x-raw,framerate=30/1"
-            ),
-            &AtomicBool::new(false),
+            VideoInput {
+                source: &source,
+                crop: None,
+                recording: recording.as_ref(),
+            },
+            &revoked,
             &audio,
-            control.as_ref(),
-            None,
+            control,
         );
     }
-    future::block_on(portal_capture(
-        request,
-        path,
-        previous,
-        audio,
-        control,
-        include_cursor,
-        region_selector,
-    ))
+    future::block_on(portal_capture(request, path, audio, options))
 }
 
 async fn portal_capture(
     request: Request,
     path: &Path,
-    mut previous: Option<&mut PreviousSource>,
     audio: Inputs,
-    control: Option<SessionControl>,
-    include_cursor: bool,
-    mut region_selector: Option<async_channel::Sender<RegionPrompt>>,
+    options: LinuxOptions<'_>,
 ) -> Result<CaptureOutcome> {
+    let LinuxOptions {
+        mut previous,
+        control,
+        include_cursor,
+        mut region_selector,
+        recording,
+        ..
+    } = options;
     let portal = Screencast::new()
         .await
         .context("Open the desktop screen-sharing service")?;
@@ -185,67 +191,106 @@ async fn portal_capture(
                 "The picker returned a different source type"
             );
             let mut closed = session.receive_closed().await?;
-            let remote = portal
-                .open_pipe_wire_remote(&session, Default::default())
-                .await?;
-            let preview = if let Some(prompt) = region_selector.take() {
-                let preview_remote = portal
-                    .open_pipe_wire_remote(&session, Default::default())
-                    .await?;
-                let previous_region = previous.as_ref().and_then(|previous| previous.region);
-                Some((prompt, preview_remote, previous_region))
-            } else {
-                None
-            };
             let revoked = Arc::new(AtomicBool::new(false));
             let worker_revoked = Arc::clone(&revoked);
             let node = stream.pipe_wire_node_id();
-            let path = path.to_owned();
-            let capture = blocking::unblock(move || {
-                // Each pipeline connects to its own restricted socket for the
-                // same portal-approved node. Either can finish independently.
-                let source =
-                    |fd| format!("pipewiresrc name=source fd={fd} path={node} keepalive-time=250");
-                let crop = if let Some((prompt, preview_remote, previous_region)) = preview {
-                    let preview_path = path.with_file_name("region-preview.png");
-                    run(
-                        Request {
-                            source: Source::Display,
-                            seconds: None,
-                            audio: Audio::Off,
-                            force_copy: false,
-                        },
-                        &preview_path,
-                        &source(preview_remote.as_raw_fd()),
-                        &worker_revoked,
-                        &Inputs::default(),
-                        None,
-                        None,
-                    )?;
-                    drop(preview_remote);
-                    let picked = region_picker::ask(
-                        &preview_path,
-                        prompt,
-                        previous_region,
-                        &worker_revoked,
-                        control.as_ref(),
-                    )?;
-                    std::fs::remove_file(preview_path)?;
-                    Some(picked)
+            let source =
+                move |fd| format!("pipewiresrc name=source fd={fd} path={node} keepalive-time=250");
+            let capture = async {
+                let control = control.clone();
+                let probe_control = control.clone();
+                let probe_revoked = worker_revoked.clone();
+                let preview_path = path.with_file_name("region-preview.png");
+                let prior_region = previous.as_ref().and_then(|previous| previous.region);
+                let probe = if region_selector.is_some() || request.seconds.is_some() {
+                    Some(
+                        portal
+                            .open_pipe_wire_remote(&session, Default::default())
+                            .await?,
+                    )
                 } else {
                     None
                 };
-                run(
-                    request,
-                    &path,
-                    &source(remote.as_raw_fd()),
-                    &worker_revoked,
-                    &audio,
-                    control.as_ref(),
-                    crop,
-                )
-                .map(|outcome| (outcome, crop))
-            });
+                let prompt = region_selector.take();
+                let recording = recording.clone();
+                let (crop, plan) = blocking::unblock(move || {
+                    let mut crop = None;
+                    let mut size = None;
+                    if let Some(remote) = probe {
+                        let input = source(remote.as_raw_fd());
+                        if let Some(prompt) = prompt {
+                            run(
+                                Request {
+                                    source: Source::Display,
+                                    seconds: None,
+                                    audio: Audio::Off,
+                                    force_copy: false,
+                                },
+                                &preview_path,
+                                VideoInput {
+                                    source: &input,
+                                    crop: None,
+                                    recording: None,
+                                },
+                                &probe_revoked,
+                                &Inputs::default(),
+                                None,
+                            )
+                            .context("Read the region preview")?;
+                            drop(remote);
+                            let picked = region_picker::ask(
+                                &preview_path,
+                                prompt,
+                                prior_region,
+                                &probe_revoked,
+                                probe_control.as_ref(),
+                            )?;
+                            std::fs::remove_file(preview_path)?;
+                            size = Some(picked.frame);
+                            crop = Some(picked);
+                        } else {
+                            size = Some(
+                                source_size(&input, &probe_revoked, probe_control.as_ref())
+                                    .context("Check the selected source dimensions")?,
+                            );
+                        }
+                    }
+                    let plan = request
+                        .seconds
+                        .map(|_| {
+                            RecordingPlan::prepare(
+                                request,
+                                &recording,
+                                size.context("No source dimensions")?,
+                                crop,
+                            )
+                        })
+                        .transpose()?;
+                    Ok::<_, anyhow::Error>((crop, plan))
+                })
+                .await?;
+                let remote = portal
+                    .open_pipe_wire_remote(&session, Default::default())
+                    .await?;
+                let path = path.to_owned();
+                blocking::unblock(move || {
+                    let live_source = source(remote.as_raw_fd());
+                    run(
+                        request,
+                        &path,
+                        VideoInput {
+                            source: &live_source,
+                            crop,
+                            recording: plan.as_ref(),
+                        },
+                        &worker_revoked,
+                        &audio,
+                        control.as_ref(),
+                    )
+                    .map(|outcome| (outcome, crop))
+                })
+                .await
+            };
             future::race(capture, async move {
                 if closed.next().await.is_some() {
                     revoked.store(true, Ordering::Release);
@@ -272,16 +317,110 @@ async fn portal_capture(
     }
 }
 
-fn encoder() -> Result<gst::ElementFactory> {
-    gst::ElementFactory::factories_with_type(gst::ElementFactoryType::ENCODER, gst::Rank::NONE)
-        .into_iter()
-        .filter(|f| {
-            f.name().starts_with("va")
-                && f.name().ends_with("h264enc")
-                && f.plugin_name().as_deref() == Some("va")
+struct RecordingPlan {
+    encoder: Encoder,
+    source: FrameSize,
+    encoded: Target,
+    visible: FrameSize,
+}
+
+impl RecordingPlan {
+    fn prepare(
+        request: Request,
+        settings: &recording::Settings,
+        source: FrameSize,
+        crop: Option<ApprovedRegion>,
+    ) -> Result<Self> {
+        let visible = if let Some(crop) = crop {
+            FrameSize {
+                width: crop.rect.width(),
+                height: crop.rect.height(),
+            }
+        } else if request.source == Source::Region {
+            FrameSize {
+                width: source.width - 2 * (source.width / 4),
+                height: source.height - 2 * (source.height / 4),
+            }
+        } else {
+            source
+        };
+        let target = Target {
+            width: visible.width,
+            height: visible.height,
+            ..Target::PREVIEW
+        };
+        let (encoder, encoded) = recording::prepare(settings, target, request.force_copy)?;
+        Ok(Self {
+            encoder,
+            source,
+            encoded,
+            visible,
         })
-        .max_by_key(|f| f.longname().contains("9070 XT"))
-        .context("No VA-API H.264 encoder. Check Mesa and the GStreamer va plugin.")
+    }
+}
+
+fn source_size(
+    source: &str,
+    revoked: &AtomicBool,
+    control: Option<&SessionControl>,
+) -> Result<FrameSize> {
+    let guard = Pipeline(
+        gst::parse::launch(&format!(
+            "{source} ! video/x-raw ! fakesink name=sample sync=false"
+        ))?
+        .downcast::<gst::Pipeline>()
+        .map_err(|_| anyhow::anyhow!("Invalid source probe"))?,
+    );
+    let sink = guard
+        .0
+        .by_name("sample")
+        .and_then(|e| e.static_pad("sink"))
+        .context("No source probe sink")?;
+    let bus = guard.0.bus().context("No source probe bus")?;
+    if let Err(error) = guard.0.set_state(gst::State::Playing) {
+        while let Some(message) = bus.pop() {
+            if let gst::MessageView::Error(error) = message.view() {
+                bail!("Could not inspect the source: {}", error.error());
+            }
+        }
+        return Err(error.into());
+    }
+    let start = Instant::now();
+    loop {
+        if control.is_some_and(SessionControl::stopped) {
+            return Err(CaptureCancelled.into());
+        }
+        ensure!(
+            !revoked.load(Ordering::Acquire),
+            "The selected source closed during the encoder check"
+        );
+        if let Some(caps) = sink.current_caps()
+            && let Some(raw) = caps.structure(0)
+            && let (Ok(width), Ok(height)) = (raw.get::<i32>("width"), raw.get::<i32>("height"))
+            && width > 0
+            && height > 0
+        {
+            return Ok(FrameSize {
+                width: width as u32,
+                height: height as u32,
+            });
+        }
+        if let Some(message) = bus.timed_pop(gst::ClockTime::from_mseconds(40))
+            && let gst::MessageView::Error(error) = message.view()
+        {
+            bail!("Could not inspect the source: {}", error.error());
+        }
+        ensure!(
+            start.elapsed() < Duration::from_secs(8),
+            "Timed out checking the selected source size"
+        );
+    }
+}
+
+struct VideoInput<'a> {
+    source: &'a str,
+    crop: Option<ApprovedRegion>,
+    recording: Option<&'a RecordingPlan>,
 }
 
 #[derive(Default)]
@@ -409,52 +548,19 @@ impl PauseTimeline {
     }
 }
 
-fn append_crop_padding(
-    description: &mut String,
-    crop: ApprovedRegion,
-    encoder: &gst::ElementFactory,
-) -> Result<()> {
-    let templates = encoder.static_pad_templates();
-    let caps = templates
-        .iter()
-        .find(|pad| pad.direction() == gst::PadDirection::Sink)
-        .context("The encoder has no video input")?
-        .caps();
-    let input = caps
-        .iter()
-        .find(|caps| caps.name() == "video/x-raw")
-        .context("The encoder has no raw video input")?;
-    let pad = |size: u32, axis: &str| -> Result<i32> {
-        let size = i32::try_from(size)?;
-        let range = input.get::<gst::IntRange<i32>>(axis).ok();
-        let minimum = range.map_or(2, |range| range.min());
-        let padded = (size.max(minimum) + 1) & !1;
-        ensure!(
-            range.is_none_or(|range| padded <= range.max()),
-            "The selected region is too large for the encoder"
-        );
-        Ok(padded - size)
-    };
-    let right = pad(crop.rect.width(), "width")?;
-    let bottom = pad(crop.rect.height(), "height")?;
-    if right > 0 || bottom > 0 {
-        description.push_str(&format!(
-            "videobox right={} bottom={} fill=black ! ",
-            -right, -bottom
-        ));
-    }
-    Ok(())
-}
-
 fn run(
     req: Request,
     path: &Path,
-    source: &str,
+    video: VideoInput<'_>,
     revoked: &AtomicBool,
     audio: &Inputs,
     control: Option<&SessionControl>,
-    crop: Option<ApprovedRegion>,
 ) -> Result<CaptureOutcome> {
+    let VideoInput {
+        source,
+        crop,
+        recording,
+    } = video;
     let center_crop = req.source == Source::Region && crop.is_none();
     let mut description = format!(
         "{source} ! queue name=video_ingest max-size-buffers=4 max-size-bytes=0 max-size-time=0 leaky=downstream ! "
@@ -468,24 +574,30 @@ fn run(
             "video/x-raw,width={},height={} ! videoconvert ! video/x-raw,format=BGRA ! videocrop left={} top={} right={} bottom={} ! ",
             frame.width, frame.height, rect.left, rect.top, frame.width - rect.right, frame.height - rect.bottom
         ));
-    } else if center_crop {
-        description.push_str("videocrop name=crop ! ");
-    }
-    if req.seconds.is_some() {
-        let factory = encoder()?;
-        if let Some(crop) = crop {
-            append_crop_padding(&mut description, crop, &factory)?;
+    } else {
+        if let Some(plan) = recording {
+            description.push_str(&format!(
+                "video/x-raw(ANY),width={},height={} ! ",
+                plan.source.width, plan.source.height
+            ));
         }
-        let name = factory.name();
-        let convert = if req.force_copy {
-            "videoconvert ! video/x-raw,format=NV12".to_owned()
-        } else {
-            format!(
-                "{}postproc ! video/x-raw(memory:VAMemory),format=NV12",
-                name.trim_end_matches("h264enc")
-            )
-        };
-        description.push_str(&format!("{convert} ! {name} name=encoder bitrate=6000 ! h264parse ! queue ! matroskamux name=mux ! filesink name=file"));
+        if center_crop {
+            description.push_str("videoconvert ! video/x-raw,format=BGRA ! videocrop name=crop ! ");
+        }
+    }
+    if let Some(plan) = recording {
+        let right = plan.encoded.width - plan.visible.width;
+        let bottom = plan.encoded.height - plan.visible.height;
+        if right > 0 || bottom > 0 {
+            description.push_str(&format!(
+                "videoconvert ! video/x-raw,format=BGRA ! videobox right=-{right} bottom=-{bottom} fill=black ! "
+            ));
+        }
+        let chain = plan.encoder.chain(plan.encoded.bitrate, req.force_copy);
+        description.push_str(&format!(
+            "videorate skip-to-first=true ! video/x-raw(ANY),framerate={}/1 ! {chain} ! queue ! matroskamux name=mux ! filesink name=file",
+            plan.encoded.fps
+        ));
         audio.recording_chain(&mut description);
     } else {
         description.push_str("videoconvert ! pngenc snapshot=true ! filesink name=file");
@@ -590,15 +702,25 @@ fn run(
             gst::PadProbeReturn::Ok
         });
     }
-    if req.seconds.is_some() {
+    if let Some(plan) = recording {
         let enc = element("encoder")?;
-        let factory = enc.factory().unwrap();
         println!(
-            "adapter={} device={} encoder={}",
-            factory.longname(),
-            enc.property::<String>("device-path"),
-            factory.name()
+            "recording_path={} encoder={} target={}x{}@{}",
+            plan.encoder.name(),
+            plan.encoder.factory_name(),
+            plan.encoded.width,
+            plan.encoded.height,
+            plan.encoded.fps,
         );
+        if let Some(control) = control {
+            control.set_recording_path(format!(
+                "{} · {}×{} · {} fps",
+                plan.encoder.name(),
+                plan.encoded.width,
+                plan.encoded.height,
+                plan.encoded.fps
+            ));
+        }
         if req.force_copy {
             let counters = stats.clone();
             enc.static_pad("sink")
@@ -799,10 +921,13 @@ mod tests {
         run(
             request,
             &path,
-            "videotestsrc name=source num-buffers=1 ! video/x-raw,width=320,height=180",
+            VideoInput {
+                source: "videotestsrc name=source num-buffers=1 ! video/x-raw,width=320,height=180",
+                crop: None,
+                recording: None,
+            },
             &AtomicBool::new(false),
             &Inputs::default(),
-            None,
             None,
         )?;
         let png = std::fs::read(path)?;
@@ -864,11 +989,14 @@ mod tests {
                 run(
                     request,
                     path,
-                    &input,
+                    VideoInput {
+                        source: &input,
+                        crop,
+                        recording: None,
+                    },
                     &AtomicBool::new(false),
                     &Inputs::default(),
                     None,
-                    crop,
                 )?;
             }
             let (full_info, full) = decode(&full)?;

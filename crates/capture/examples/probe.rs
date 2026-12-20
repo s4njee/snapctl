@@ -4,7 +4,7 @@ use snapctl_capture::{Audio, Request, Source};
 fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
     let path = args.next().context(
-        "usage: probe OUTPUT [--seconds N | --still] [--copy] [--cursor] [--display | --region X,Y,W,H | --fixture | --xid XID]",
+        "usage: probe OUTPUT [--seconds N | --still] [--copy] [--encoder auto|software|GPU] [--codec h264|hevc|hevc10|av1|av110] [--cursor] [--display | --region X,Y,W,H | --fixture | --xid XID]",
     )?;
     let mut req = Request {
         source: Source::Window,
@@ -14,9 +14,35 @@ fn main() -> Result<()> {
     };
     #[cfg(target_os = "linux")]
     let mut options = snapctl_capture::LinuxOptions::default();
+    #[cfg(target_os = "linux")]
+    use snapctl_capture::recording::{Codec, EncoderChoice};
     while let Some(flag) = args.next() {
         match flag.to_str() {
             Some("--copy") => req.force_copy = true,
+            #[cfg(target_os = "linux")]
+            Some("--encoder") => {
+                options.recording.encoder = match args
+                    .next()
+                    .context("encoder choice")?
+                    .to_string_lossy()
+                    .as_ref()
+                {
+                    "auto" => EncoderChoice::Auto,
+                    "software" => EncoderChoice::Software,
+                    id => EncoderChoice::Gpu(id.to_owned()),
+                };
+            }
+            #[cfg(target_os = "linux")]
+            Some("--codec") => {
+                options.recording.codec = match args.next().context("codec")?.to_str() {
+                    Some("h264") => Codec::H264,
+                    Some("hevc") => Codec::Hevc,
+                    Some("hevc10") => Codec::Hevc10,
+                    Some("av1") => Codec::Av1,
+                    Some("av110") => Codec::Av110,
+                    _ => bail!("Choose h264, hevc, hevc10, av1 or av110"),
+                };
+            }
             #[cfg(target_os = "linux")]
             Some("--cursor") => options.include_cursor = true,
             #[cfg(target_os = "linux")]

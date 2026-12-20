@@ -6,6 +6,8 @@ use std::path::Path;
 pub mod audio;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "linux")]
+pub mod recording;
 
 #[cfg(target_os = "linux")]
 mod region_picker;
@@ -26,6 +28,7 @@ pub struct LinuxOptions<'a> {
     pub control: Option<session_control::SessionControl>,
     pub include_cursor: bool,
     pub region_selector: Option<async_channel::Sender<RegionPrompt>>,
+    pub recording: recording::Settings,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

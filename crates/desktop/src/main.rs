@@ -7,6 +7,8 @@ mod icons;
 #[cfg(target_os = "linux")]
 mod recents;
 #[cfg(target_os = "linux")]
+mod recording_options;
+#[cfg(target_os = "linux")]
 mod region_selector;
 #[cfg(target_os = "linux")]
 mod screenshot;
@@ -64,6 +66,7 @@ fn main() {
         {
             cx.set_global(audio_settings::AudioSettings::load());
             cx.set_global(screenshot::Settings::load());
+            cx.set_global(recording_options::Settings::load());
             cx.set_global(screenshot::ImageClipboard::default());
         }
         cx.set_quit_mode(if smoke {

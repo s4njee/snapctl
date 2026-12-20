@@ -13,11 +13,12 @@ pub enum Phase {
     Finalizing,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Status {
     pub phase: Phase,
     pub elapsed: Duration,
     pub remaining: Duration,
+    pub recording_path: Option<Arc<str>>,
 }
 
 #[derive(Default)]
@@ -29,6 +30,7 @@ struct State {
     pause_requested: bool,
     stop_requested: bool,
     microphone_muted: Option<bool>,
+    recording_path: Option<Arc<str>>,
 }
 
 #[derive(Debug)]
@@ -71,6 +73,7 @@ impl SessionControl {
             phase: state.phase,
             elapsed,
             remaining,
+            recording_path: state.recording_path.clone(),
         }
     }
 
@@ -103,8 +106,17 @@ impl SessionControl {
         self.state.lock().unwrap().pause_requested
     }
 
+    pub(crate) fn set_recording_path(&self, path: String) {
+        self.state.lock().unwrap().recording_path = Some(path.into());
+    }
+
     pub(crate) fn countdown(&self) -> anyhow::Result<()> {
-        let end = Instant::now() + self.delay;
+        let minimum = if self.state.lock().unwrap().recording_path.is_some() {
+            Duration::from_secs(1)
+        } else {
+            Duration::ZERO
+        };
+        let end = Instant::now() + self.delay.max(minimum);
         {
             let mut state = self.state.lock().unwrap();
             state.phase = Phase::Countdown;

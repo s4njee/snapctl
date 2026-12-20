@@ -138,6 +138,8 @@ enum Control {
     #[cfg(target_os = "linux")]
     Pause,
     Start,
+    #[cfg(target_os = "linux")]
+    RecordingOptions,
 }
 
 use Control::*;
@@ -177,6 +179,8 @@ const CONTROLS: &[Control] = &[
     #[cfg(target_os = "linux")]
     Pause,
     Start,
+    #[cfg(target_os = "linux")]
+    RecordingOptions,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -231,7 +235,7 @@ impl Choices {
             Cursor => self.include_cursor = !self.include_cursor,
             #[cfg(target_os = "linux")]
             Input | Delay | Mute | Pause | Appearance | CopyShot | SaveShot | BothShot
-            | ShotFormat | ShotOptions => (),
+            | ShotFormat | ShotOptions | RecordingOptions => (),
             Hide | Start => (),
         }
     }
@@ -445,6 +449,10 @@ impl CaptureBar {
                 window.focus(&self.focus[button as usize], cx);
                 return;
             }
+            RecordingOptions => {
+                cx.defer(crate::recording_options::open);
+                return;
+            }
             ShotOptions => {
                 cx.defer(crate::screenshot_options::open);
                 return;
@@ -475,6 +483,7 @@ impl CaptureBar {
             let control = {
                 cx.defer(|cx| {
                     crate::screenshot_options::close(cx);
+                    crate::recording_options::close(cx);
                     crate::screenshot_preview::close(cx);
                 });
                 let control =
@@ -567,6 +576,8 @@ impl CaptureBar {
             let screenshot_settings = cx.global::<ScreenshotSettings>().clone();
             #[cfg(target_os = "linux")]
             let clipboard = cx.global::<ImageClipboard>().clone();
+            #[cfg(target_os = "linux")]
+            let recording = cx.global::<crate::recording_options::Settings>().0.clone();
             let worker = cx.background_executor().spawn(async move {
                 #[cfg(target_os = "linux")]
                 let mut previous = portal
@@ -583,6 +594,7 @@ impl CaptureBar {
                     control: Some(control),
                     include_cursor,
                     region_selector,
+                    recording,
                 };
                 #[cfg(target_os = "linux")]
                 if req.seconds.is_none() {
@@ -728,6 +740,8 @@ impl CaptureBar {
             ShotFormat => (screenshot.format.label(), None, false),
             #[cfg(target_os = "linux")]
             ShotOptions => ("Options…", None, false),
+            #[cfg(target_os = "linux")]
+            RecordingOptions => ("Recording settings…", None, false),
             Hide => ("Hide", None, false),
             #[cfg(target_os = "linux")]
             Delay => (
@@ -899,8 +913,12 @@ impl Render for CaptureBar {
                 ),
                 Phase::Countdown => (
                     format!(
-                        "Starting in {} s",
-                        status.remaining.as_secs_f64().ceil() as u64
+                        "Starting in {} s{}",
+                        status.remaining.as_secs_f64().ceil() as u64,
+                        status
+                            .recording_path
+                            .as_ref()
+                            .map_or_else(String::new, |path| format!(" · {path}")),
                     ),
                     icons::CLOCK,
                     palette.warning,
@@ -1104,7 +1122,17 @@ impl Render for CaptureBar {
                                     .min_w_0()
                                     .when(timed, |text| text.font_family("IBM Plex Mono"))
                                     .child(message),
-                            ),
+                            )
+                            .map(|status| {
+                                #[cfg(target_os = "linux")]
+                                let status =
+                                    status.when(self.choices.recording && !self.busy, |status| {
+                                        status.justify_between().child(
+                                            self.button(RecordingOptions, cx).flex_shrink_0(),
+                                        )
+                                    });
+                                status
+                            }),
                     ),
             )
     }
