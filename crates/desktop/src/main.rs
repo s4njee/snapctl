@@ -9,6 +9,8 @@ mod recents;
 #[cfg(target_os = "linux")]
 mod recording_options;
 #[cfg(target_os = "linux")]
+mod recovery_window;
+#[cfg(target_os = "linux")]
 mod region_selector;
 #[cfg(target_os = "linux")]
 mod screenshot;
@@ -77,6 +79,7 @@ fn main() {
         show(cx);
         #[cfg(target_os = "linux")]
         if !smoke {
+            recovery_window::check_at_start(cx);
             shortcuts::install(cx);
             tray::install(cx, argument.as_deref() == Some("--autostart"));
         }

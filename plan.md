@@ -80,6 +80,8 @@ The Radeon 610M rejected AV1 before capture and the fallback prompt showed the h
 
 An 11-second Wayland recording contained a mono 440 Hz microphone track and stereo playback with 880 Hz on the left and 1320 Hz on the right. Disconnecting the pinned microphone produced silence on that track. Reconnecting it restored the tone while both playback channels continued. In a second capture, both audio tracks stayed within 20 ms of the video at the end after two pause and resume cycles.
 
+A generated XWayland window was recorded until the second segment was being written. After killing that writer, restarting the desktop app offered one verified segment. Recover published its 90 frames as a three-second Matroska clip and retired the journal. A normal six-second AV1 recording published as WebM with 181 decoded frames and retired its journal.
+
 ## Product and design
 
 The capture bar has two modes, **Screenshot** and **Record**. Both show Display, Window and Region, a thumbnail of the approved source, a delay control and one primary action. Record adds microphone, system sound and a compact quality selector. Show the active encoder and estimated disk use under Details. Save the last settings independently for each mode.
@@ -163,7 +165,7 @@ Use the current local `xcalibur` working tree as the visual reference. The live 
 
 ### E08 · Reliable files and local history — M1 and M3
 
-- [ ] **E08.1** As a user, I can recover an interrupted recording. Write short keyframe-aligned Matroska segments and an atomic session manifest in a private directory. On normal stop, remux into the requested compatible container, verify playback and then retire the segments. On restart, verify playable segments and offer Recover or Discard. Kill the writer during a segment and recover through the previous completed segment.
+- [x] **E08.1** As a user, I can recover an interrupted recording. Write short keyframe-aligned Matroska segments and an atomic session manifest in a private directory. On normal stop, remux into the requested compatible container, verify playback and then retire the segments. On restart, verify playable segments and offer Recover or Discard. Kill the writer during a segment and recover through the previous completed segment.
 - [ ] **E08.2** As a user, I get a free-space estimate and a low-space warning. Reserve room to finalize, stop safely on disk pressure, and retain recoverable data after an unplugged drive, sleep or write error. Publish final files without overwriting existing ones.
 - [ ] **E08.3** As a user, I can browse, play, rename, reveal, re-export or trash recent captures. Handle externally moved files. Clearing history removes cached previews and entries without deleting originals. Offer a history-off mode.
 

@@ -5,7 +5,7 @@ use gpui::{
     WindowBounds, WindowOptions, div, prelude::*, px, size,
 };
 use snapctl_capture::recording::{
-    self, Codec, EncoderChoice, FrameRate, Gpu, Preset, Quality, RateControl, Resolution,
+    self, Codec, Container, EncoderChoice, FrameRate, Gpu, Preset, Quality, RateControl, Resolution,
 };
 use std::{io::Write, path::PathBuf};
 
@@ -325,6 +325,16 @@ impl Render for Options {
                     settings.codec == codec,
                     cx,
                     move |settings| settings.codec = codec,
+                )
+            })))
+            .child(div().mt_2().child("Container"))
+            .child(row().children(Container::ALL.map(|(container, label)| {
+                button(
+                    label.to_owned(),
+                    label.to_owned(),
+                    settings.container == container,
+                    cx,
+                    move |settings| settings.container = container,
                 )
             })))
             .child(div().mt_2().child("Resolution"))

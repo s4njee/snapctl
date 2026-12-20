@@ -638,6 +638,7 @@ impl CaptureBar {
                 let mut settings = cx.global::<crate::recording_options::Settings>().0.clone();
                 if compatible {
                     Preset::Compatible.apply(&mut settings);
+                    settings.container = snapctl_capture::recording::Container::Matroska;
                     if settings.encoder != EncoderChoice::Software {
                         settings.encoder = EncoderChoice::Auto;
                     }
@@ -1336,7 +1337,11 @@ fn save(
     let timestamp = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)?
         .as_millis();
-    let path = folder.join(format!("Snapctl-{timestamp}.{}", request.extension()));
+    #[cfg(target_os = "linux")]
+    let extension = options.recording.container.extension();
+    #[cfg(not(target_os = "linux"))]
+    let extension = request.extension();
+    let path = folder.join(format!("Snapctl-{timestamp}.{extension}"));
     #[cfg(target_os = "linux")]
     let outcome = request.capture_linux(&path, options)?;
     #[cfg(not(target_os = "linux"))]

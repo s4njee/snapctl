@@ -1,4 +1,5 @@
 //! Independently playable Matroska fragments for interrupted recordings.
+use crate::{recording::Container, recovery};
 use anyhow::{Context, Result, bail, ensure};
 use gst::prelude::*;
 use std::{
@@ -69,35 +70,40 @@ impl RecordingInterrupted {
 
 pub(crate) struct Segments {
     directory: PathBuf,
+    stage: PathBuf,
+    audio_tracks: usize,
     closed: Vec<PathBuf>,
 }
 
 impl Segments {
-    pub(crate) const SINK: &str = "splitmuxsink name=mux async-finalize=true muxer-factory=matroskamux max-size-time=4000000000 send-keyframe-requests=true";
+    pub(crate) const SINK: &str = "splitmuxsink name=mux async-finalize=true muxer-factory=matroskamux max-size-time=3000000000 send-keyframe-requests=true";
 
-    pub(crate) fn new(stage: &Path, sink: &gst::Element) -> Result<Self> {
+    pub(crate) fn new(stage: &Path, sink: &gst::Element, audio_tracks: usize) -> Result<Self> {
         let directory = stage.with_file_name("segments");
         let path = directory
             .to_str()
             .context("GStreamer needs a UTF-8 destination")?
             .to_owned();
         fs::create_dir(&directory)?;
+        recovery::checkpoint(stage, None, audio_tracks)?;
         sink.connect("format-location", false, move |args| {
             let index = args[1].get::<u32>().expect("splitmuxsink fragment index");
             Some(format!("{path}/part-{index:05}.mkv").to_value())
         });
         Ok(Self {
             directory,
+            stage: stage.to_owned(),
+            audio_tracks,
             closed: Vec::new(),
         })
     }
 
-    pub(crate) fn observe(&mut self, message: &gst::MessageRef) {
+    pub(crate) fn observe(&mut self, message: &gst::MessageRef) -> Result<()> {
         let gst::MessageView::Element(event) = message.view() else {
-            return;
+            return Ok(());
         };
         let Some(event) = event.structure() else {
-            return;
+            return Ok(());
         };
         if event.name() == "splitmuxsink-fragment-closed"
             && let Ok(location) = event.get::<&str>("location")
@@ -108,8 +114,10 @@ impl Segments {
                 .is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0)
             && !self.closed.iter().any(|closed| closed == path)
         {
+            recovery::checkpoint(&self.stage, Some(path), self.audio_tracks)?;
             self.closed.push(path.to_owned());
         }
+        Ok(())
     }
 
     pub(crate) fn interrupted(
@@ -130,12 +138,8 @@ impl Segments {
 
     pub(crate) fn finish(mut self, output: &Path, audio_tracks: usize) -> Result<()> {
         self.closed.sort_unstable();
-        let result = match self.closed.as_slice() {
-            [] => bail!("The recorder did not finalize a segment"),
-            [only] => fs::hard_link(only, output).context("Stage the recording"),
-            _ => self.join(output, audio_tracks),
-        };
-        result.map_err(|error| {
+        let container = Container::from_path(output).unwrap_or_default();
+        assemble(&self.closed, output, audio_tracks, container).map_err(|error| {
             self.interrupted(
                 format!("Could not assemble the recording. {error:#}"),
                 false,
@@ -143,96 +147,111 @@ impl Segments {
             .into()
         })
     }
+}
 
-    fn join(&self, output: &Path, audio_tracks: usize) -> Result<()> {
-        let tracks = (0..audio_tracks)
-            .map(|index| {
-                format!(
-                    " fragments.audio_{index} ! queue name=joined_audio_{index} ! mux.audio_{index}"
-                )
-            })
-            .collect::<String>();
-        let pipeline = gst::parse::launch(&format!(
-            "splitmuxsrc name=fragments fragments.video_0 ! queue ! matroskamux name=mux ! filesink name=file{tracks}"
+pub(crate) fn assemble(
+    files: &[PathBuf],
+    output: &Path,
+    audio_tracks: usize,
+    container: Container,
+) -> Result<()> {
+    match (files, container) {
+        ([], _) => bail!("The recorder did not finalize a segment"),
+        ([only], Container::Matroska) => {
+            return fs::hard_link(only, output).context("Stage the recording");
+        }
+        _ => {}
+    }
+    let muxer = match container {
+        Container::Matroska => "matroskamux",
+        Container::Webm => "webmmux",
+    };
+    let tracks = (0..audio_tracks)
+        .map(|index| {
+            format!(
+                " fragments.audio_{index} ! queue name=joined_audio_{index} ! mux.audio_{index}"
+            )
+        })
+        .collect::<String>();
+    let pipeline = gst::parse::launch(&format!(
+            "splitmuxsrc name=fragments fragments.video_0 ! queue ! {muxer} name=mux ! filesink name=file{tracks}"
         ))?.downcast::<gst::Pipeline>().map_err(|_| anyhow::anyhow!("Invalid segment pipeline"))?;
-        let result = (|| {
-            let source = pipeline.by_name("fragments").context("No segment source")?;
-            if source.find_property("num-open-fragments").is_some() {
-                source.set_property("num-open-fragments", 4_u32);
-            }
-            let files = self
-                .closed
-                .iter()
-                .map(|file| {
-                    file.to_str()
-                        .context("GStreamer needs UTF-8 fragment paths")
-                })
-                .collect::<Result<Vec<_>>>()?;
-            let files = gst::glib::StrV::from(files);
-            source.connect("format-location", false, move |_| Some(files.to_value()));
-            pipeline
-                .by_name("file")
-                .context("No output file")?
-                .set_property(
-                    "location",
-                    output
-                        .to_str()
-                        .context("GStreamer needs a UTF-8 output path")?,
-                );
-            for index in 0..audio_tracks {
-                let pad = pipeline
-                    .by_name(&format!("joined_audio_{index}"))
-                    .and_then(|queue| queue.static_pad("sink"))
-                    .context("No joined Opus input")?;
-                let clock = std::sync::Mutex::new(AudioJoin::default());
-                pad.add_probe(gst::PadProbeType::BUFFER, move |_, info| {
-                    if let Some(buffer) = info.buffer_mut()
-                        && let Some(pts) = buffer.pts()
-                    {
-                        let duration = buffer
-                            .duration()
-                            .unwrap_or(gst::ClockTime::from_mseconds(20));
-                        let adjusted = clock.lock().unwrap().append(pts, duration);
-                        let Some(adjusted) = adjusted else {
-                            return gst::PadProbeReturn::Drop;
-                        };
-                        if adjusted != pts {
-                            let buffer = buffer.make_mut();
-                            buffer.set_pts(adjusted);
-                            if buffer.dts().is_some() {
-                                buffer.set_dts(adjusted);
-                            }
+    let result = (|| {
+        let source = pipeline.by_name("fragments").context("No segment source")?;
+        if source.find_property("num-open-fragments").is_some() {
+            source.set_property("num-open-fragments", 4_u32);
+        }
+        let files = files
+            .iter()
+            .map(|file| {
+                file.to_str()
+                    .context("GStreamer needs UTF-8 fragment paths")
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let files = gst::glib::StrV::from(files);
+        source.connect("format-location", false, move |_| Some(files.to_value()));
+        pipeline
+            .by_name("file")
+            .context("No output file")?
+            .set_property(
+                "location",
+                output
+                    .to_str()
+                    .context("GStreamer needs a UTF-8 output path")?,
+            );
+        for index in 0..audio_tracks {
+            let pad = pipeline
+                .by_name(&format!("joined_audio_{index}"))
+                .and_then(|queue| queue.static_pad("sink"))
+                .context("No joined Opus input")?;
+            let clock = std::sync::Mutex::new(AudioJoin::default());
+            pad.add_probe(gst::PadProbeType::BUFFER, move |_, info| {
+                if let Some(buffer) = info.buffer_mut()
+                    && let Some(pts) = buffer.pts()
+                {
+                    let duration = buffer
+                        .duration()
+                        .unwrap_or(gst::ClockTime::from_mseconds(20));
+                    let adjusted = clock.lock().unwrap().append(pts, duration);
+                    let Some(adjusted) = adjusted else {
+                        return gst::PadProbeReturn::Drop;
+                    };
+                    if adjusted != pts {
+                        let buffer = buffer.make_mut();
+                        buffer.set_pts(adjusted);
+                        if buffer.dts().is_some() {
+                            buffer.set_dts(adjusted);
                         }
                     }
-                    gst::PadProbeReturn::Ok
-                });
-            }
-            let bus = pipeline.bus().context("No fragment message bus")?;
-            pipeline.set_state(gst::State::Playing)?;
-            let mut size = 0;
-            let mut progress = Instant::now();
-            loop {
-                if let Some(message) = bus.timed_pop(gst::ClockTime::from_mseconds(250)) {
-                    match message.view() {
-                        gst::MessageView::Eos(_) => return Ok(()),
-                        gst::MessageView::Error(error) => bail!("{}", error.error()),
-                        _ => {}
-                    }
                 }
-                let written = output.metadata().map_or(0, |m| m.len());
-                if written > size {
-                    size = written;
-                    progress = Instant::now();
+                gst::PadProbeReturn::Ok
+            });
+        }
+        let bus = pipeline.bus().context("No fragment message bus")?;
+        pipeline.set_state(gst::State::Playing)?;
+        let mut size = 0;
+        let mut progress = Instant::now();
+        loop {
+            if let Some(message) = bus.timed_pop(gst::ClockTime::from_mseconds(250)) {
+                match message.view() {
+                    gst::MessageView::Eos(_) => return Ok(()),
+                    gst::MessageView::Error(error) => bail!("{}", error.error()),
+                    _ => {}
                 }
-                ensure!(
-                    progress.elapsed() < Duration::from_secs(15),
-                    "No progress joining the recording fragments"
-                );
             }
-        })();
-        let _ = pipeline.set_state(gst::State::Null);
-        result
-    }
+            let written = output.metadata().map_or(0, |m| m.len());
+            if written > size {
+                size = written;
+                progress = Instant::now();
+            }
+            ensure!(
+                progress.elapsed() < Duration::from_secs(15),
+                "No progress joining the recording fragments"
+            );
+        }
+    })();
+    let _ = pipeline.set_state(gst::State::Null);
+    result
 }
 
 #[derive(Default)]

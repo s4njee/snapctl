@@ -23,6 +23,7 @@ enum Command {
     Open,
     Capture(CaptureCommand),
     Recents,
+    Recovery,
     Appearance,
     Shortcuts,
     LaunchAtLogin(bool),
@@ -83,6 +84,7 @@ impl Tray for CaptureTray {
                 Command::Capture(CaptureCommand::MuteMicrophone),
             ),
             item("Recent Captures", Command::Recents),
+            item("Recover Recordings", Command::Recovery),
             item("Appearance…", Command::Appearance),
             item("Keyboard Shortcuts…", Command::Shortcuts),
             MenuItem::Separator,
@@ -166,6 +168,7 @@ fn dispatch(app: &mut App, command: Command) {
         Command::Open => show(app),
         Command::Capture(command) => command.dispatch(app),
         Command::Recents => crate::recents::open(app),
+        Command::Recovery => crate::recovery_window::open(app),
         Command::Appearance => crate::appearance::open(app),
         Command::Shortcuts => crate::shortcuts::open(app),
         Command::Quit => {

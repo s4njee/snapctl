@@ -46,7 +46,7 @@ pub fn capture(request: Request, path: &Path, options: LinuxOptions<'_>) -> Resu
             .seconds
             .map_or(30, |_| options.recording.frame_rate.fps());
         let source = format!(
-            "ximagesrc xid={id} show-pointer={} use-damage=false name=source ! video/x-raw,framerate={fps}/1",
+            "ximagesrc xid={id} show-pointer={} use-damage=false name=source ! video/x-raw,framerate={fps}/1 ! identity",
             options.include_cursor
         );
         let revoked = AtomicBool::new(false);
@@ -365,6 +365,10 @@ impl RecordingPlan {
         } else {
             source
         };
+        ensure!(
+            settings.container.supports(settings.codec),
+            "WebM recording requires AV1"
+        );
         let target = settings.target(visible.width, visible.height);
         let mut resize = settings.resolution != Resolution::Source;
         let (encoder, encoded) = match recording::prepare(settings, target, request.force_copy) {
@@ -383,11 +387,12 @@ impl RecordingPlan {
                     })?;
                 control.confirm_software(
                     format!(
-                        "Higher CPU use · {} · {}×{} · {} fps · Matroska",
+                        "Higher CPU use · {} · {}×{} · {} fps · {}",
                         fallback.codec.label(),
                         encoded.width,
                         encoded.height,
                         encoded.fps,
+                        settings.container.label(),
                     ),
                     revoked,
                 )?;
@@ -953,7 +958,7 @@ fn run_configured(
             .set_property("tags", format!(r#"title=(string)"{title}""#));
     }
     let mut segments = if recording.is_some() {
-        Some(Segments::new(path, &element("mux")?)?)
+        Some(Segments::new(path, &element("mux")?, audio.track_count())?)
     } else {
         element("file")?.set_property(
             "location",
@@ -1166,7 +1171,7 @@ fn run_configured(
         let mut lost = revoked.load(Ordering::Acquire);
         if let Some(msg) = bus.timed_pop(gst::ClockTime::from_mseconds(25)) {
             if let Some(segments) = &mut segments {
-                segments.observe(&msg);
+                segments.observe(&msg)?;
             }
             match msg.view() {
                 gst::MessageView::Eos(_) => {
@@ -1181,7 +1186,7 @@ fn run_configured(
                     let reason = format!("{name}: {}", error.error());
                     if let Some(segments) = &mut segments {
                         while let Some(message) = bus.pop() {
-                            segments.observe(&message);
+                            segments.observe(&message)?;
                         }
                         let offer_compatible =
                             matches!(name.as_str(), "encoder" | "video_convert" | "video_parse");
@@ -1430,7 +1435,7 @@ mod tests {
                     pipeline.by_name("encoder").context("No test encoder")?
                         .static_pad("src").context("No test encoder output")?
                         .add_probe(gst::PadProbeType::BUFFER, move |pad, _| {
-                            if count.fetch_add(1, Ordering::Relaxed) == 216 {
+                            if count.fetch_add(1, Ordering::Relaxed) == 135 {
                                 let encoder = pad.parent_element().expect("encoder source pad");
                                 gst::element_error!(encoder, gst::StreamError::Encode, ("Generated encoder failure"));
                             }

@@ -179,11 +179,49 @@ impl Preset {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Container {
+    #[default]
+    Matroska,
+    Webm,
+}
+
+impl Container {
+    pub const ALL: [(Self, &'static str); 2] = [(Self::Matroska, "Matroska"), (Self::Webm, "WebM")];
+
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Matroska => "mkv",
+            Self::Webm => "webm",
+        }
+    }
+
+    pub fn from_path(path: &Path) -> Option<Self> {
+        match path.extension()?.to_str()? {
+            "mkv" => Some(Self::Matroska),
+            "webm" => Some(Self::Webm),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Matroska => "Matroska",
+            Self::Webm => "WebM",
+        }
+    }
+
+    pub fn supports(self, codec: Codec) -> bool {
+        self == Self::Matroska || matches!(codec, Codec::Av1 | Codec::Av110)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub encoder: EncoderChoice,
     pub codec: Codec,
+    pub container: Container,
     pub resolution: Resolution,
     pub frame_rate: FrameRate,
     pub rate_control: RateControl,
@@ -216,6 +254,10 @@ impl Settings {
         }
         if self.frame_rate == FrameRate::F24 {
             compatible.frame_rate = FrameRate::F24;
+        }
+        compatible.container = self.container;
+        if self.container == Container::Webm {
+            compatible.codec = Codec::Av1;
         }
         compatible.encoder = EncoderChoice::Software;
         compatible
@@ -318,7 +360,7 @@ impl Encoder {
             (false, false) => "I420",
         };
         let options = self.rate_options(target.rate_control);
-        let key_interval = target.fps * 2;
+        let key_interval = target.fps;
         let keyframes = match (self.gpu.is_none(), self.codec) {
             (true, Codec::Av1) => format!("keyframe-max-dist={key_interval}"),
             (true, Codec::Av110) => format!(
@@ -512,6 +554,10 @@ pub fn prepare(settings: &Settings, target: Target, force_copy: bool) -> Result<
             "Set a target bitrate between 500 and 100,000 kbps"
         );
     }
+    ensure!(
+        settings.container.supports(settings.codec),
+        "WebM recording requires AV1"
+    );
     let (suffix, software, _, _) = settings.codec.elements();
     let mut candidates: Vec<_> = if settings.encoder == EncoderChoice::Software {
         let factory = gst::ElementFactory::find(software)

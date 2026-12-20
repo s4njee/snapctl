@@ -168,10 +168,19 @@ fn main() -> Result<()> {
         }
     }
     let output = std::path::Path::new(&path);
-    ensure!(
-        output.extension().is_some_and(|ext| ext == req.extension()),
-        "expected .{} output",
+    #[cfg(target_os = "linux")]
+    let extension = if req.seconds.is_some() {
+        options.recording.container = snapctl_capture::recording::Container::from_path(output)
+            .context("Choose .mkv or .webm output")?;
+        options.recording.container.extension()
+    } else {
         req.extension()
+    };
+    #[cfg(not(target_os = "linux"))]
+    let extension = req.extension();
+    ensure!(
+        output.extension().is_some_and(|ext| ext == extension),
+        "expected .{extension} output"
     );
     #[cfg(target_os = "linux")]
     {

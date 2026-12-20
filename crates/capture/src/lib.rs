@@ -8,6 +8,8 @@ pub mod audio;
 mod linux;
 #[cfg(target_os = "linux")]
 pub mod recording;
+#[cfg(target_os = "linux")]
+pub mod recovery;
 
 #[cfg(target_os = "linux")]
 mod region_picker;
@@ -97,9 +99,56 @@ impl Request {
 
     #[cfg(target_os = "linux")]
     pub fn capture_linux(self, output: &Path, options: LinuxOptions<'_>) -> Result<CaptureOutcome> {
-        self.publish(output, |stage| linux::capture(self, stage, options))
+        if self.seconds.is_none() {
+            return self.publish(output, |stage| linux::capture(self, stage, options));
+        }
+        ensure!(
+            self.seconds.is_some_and(|s| (1..=3600).contains(&s)),
+            "duration must be 1–3600 seconds"
+        );
+        ensure!(!output.try_exists()?, "destination already exists");
+        let output = std::path::absolute(output)?;
+        let container = options.recording.container;
+        ensure!(
+            recording::Container::from_path(&output) == Some(container),
+            "The recording filename must end in .{}",
+            container.extension()
+        );
+        let session = recovery::Session::start(&output, container)?;
+        let stage = session.stage(container);
+        match linux::capture(self, &stage, options) {
+            Ok(outcome) => {
+                if let Err(error) = session.publish(&stage, &output, container) {
+                    let path = session.segments_path();
+                    return Err(error).with_context(|| {
+                        format!(
+                            "The recording is available in Recover Recordings. {}",
+                            path.display()
+                        )
+                    });
+                }
+                session.retire();
+                Ok(outcome)
+            }
+            Err(error) if session.has_segments() => {
+                match error.downcast::<RecordingInterrupted>() {
+                    Ok(mut interrupted) => {
+                        interrupted.recovered = Some(session.segments_path());
+                        Err(interrupted.into())
+                    }
+                    Err(error) => {
+                        Err(error).context("Completed segments are available in Recover Recordings")
+                    }
+                }
+            }
+            Err(error) => {
+                session.retire();
+                Err(error)
+            }
+        }
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn publish<T>(self, output: &Path, capture: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
         ensure!(
             self.seconds.is_none_or(|s| (1..=3600).contains(&s)),
