@@ -2,6 +2,9 @@
 use anyhow::{Context, Result, ensure};
 use std::path::Path;
 
+#[cfg(target_os = "macos")]
+pub mod macos;
+
 #[cfg(target_os = "linux")]
 pub mod audio;
 #[cfg(target_os = "linux")]
@@ -95,7 +98,7 @@ impl Request {
         }
         #[cfg(target_os = "macos")]
         {
-            self.publish(output, |stage| self.mac(stage))
+            self.capture_macos(output, macos::Options::default())
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         anyhow::bail!("Screen capture is not available on this platform")
@@ -190,32 +193,8 @@ impl Request {
     }
 
     #[cfg(target_os = "macos")]
-    fn mac(self, path: &Path) -> Result<()> {
-        let result = std::process::Command::new(concat!(env!("OUT_DIR"), "/snapctl-sck"))
-            .arg(path)
-            .arg(match self.source {
-                Source::Fixture => "fixture",
-                Source::Window => "window",
-                Source::Display => "display",
-                Source::Region => "region",
-            })
-            .arg(self.seconds.unwrap_or_default().to_string())
-            .arg(if self.force_copy { "copy" } else { "direct" })
-            .arg(match self.audio {
-                Audio::Off => "off",
-                Audio::Microphone => "mic",
-                Audio::System => "system",
-            })
-            .arg(self.extension())
-            .output()
-            .context("launch ScreenCaptureKit bridge")?;
-        ensure!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr).trim()
-        );
-        print!("{}", String::from_utf8_lossy(&result.stdout));
-        Ok(())
+    pub fn capture_macos(self, output: &Path, options: macos::Options<'_>) -> Result<()> {
+        self.publish(output, |stage| macos::capture(self, stage, options))
     }
 }
 

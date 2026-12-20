@@ -143,7 +143,7 @@ enum Control {
     ShotOptions,
     #[cfg(target_os = "linux")]
     Mute,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     Pause,
     Start,
     #[cfg(target_os = "linux")]
@@ -192,7 +192,7 @@ const CONTROLS: &[Control] = &[
     ShotOptions,
     #[cfg(target_os = "linux")]
     Mute,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     Pause,
     Start,
     #[cfg(target_os = "linux")]
@@ -261,6 +261,8 @@ impl Choices {
             Input | Delay | Mute | Pause | Appearance | CopyShot | SaveShot | BothShot
             | ShotFormat | ShotOptions | RecordingOptions | UseSoftware | TryCompatible
             | RevealRecovery | Recents => (),
+            #[cfg(target_os = "macos")]
+            Pause => (),
             Hide | Start => (),
         }
     }
@@ -277,11 +279,13 @@ pub struct CaptureBar {
     portal: std::sync::Arc<std::sync::Mutex<snapctl_capture::PreviousSource>>,
     #[cfg(target_os = "linux")]
     control: Option<SessionControl>,
+    #[cfg(target_os = "macos")]
+    mac_control: Option<snapctl_capture::macos::Control>,
     #[cfg(target_os = "linux")]
     delay_index: usize,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     quit_after_capture: bool,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     quit_prompt: bool,
 }
 
@@ -291,6 +295,11 @@ impl CaptureBar {
         window.focus(&root, cx);
         let view = cx.weak_entity();
         window.on_window_should_close(cx, move |_window, cx| {
+            #[cfg(target_os = "macos")]
+            if cx.try_global::<crate::mac_menu::MacMenu>().is_some() {
+                _window.minimize_window();
+                return false;
+            }
             if let Some(bar) = view.upgrade()
                 && bar.read(cx).busy
             {
@@ -321,11 +330,13 @@ impl CaptureBar {
             portal: Default::default(),
             #[cfg(target_os = "linux")]
             control: None,
+            #[cfg(target_os = "macos")]
+            mac_control: None,
             #[cfg(target_os = "linux")]
             delay_index: 0,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             quit_after_capture: false,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             quit_prompt: false,
         }
     }
@@ -372,7 +383,7 @@ impl CaptureBar {
         cx.notify();
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub fn request_quit(&mut self, window: &mut GpuiWindow, cx: &mut Context<Self>) {
         if !self.busy {
             cx.quit();
@@ -398,7 +409,10 @@ impl CaptureBar {
                         cx.quit();
                     } else {
                         bar.quit_after_capture = true;
+                        #[cfg(target_os = "linux")]
                         bar.stop();
+                        #[cfg(target_os = "macos")]
+                        bar.mac_stop(cx);
                     }
                 }
             });
@@ -410,6 +424,53 @@ impl CaptureBar {
     pub fn show_error(&mut self, message: String, cx: &mut Context<Self>) {
         self.message = Some(Notice::Error(message));
         cx.notify();
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn start_from_mac_menu(
+        &mut self,
+        recording: bool,
+        window: &mut GpuiWindow,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.busy {
+            self.choices.recording = recording;
+            self.activate(Start, window, cx);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn request_mac_microphone(&mut self, cx: &mut Context<Self>) {
+        let worker = cx
+            .background_executor()
+            .spawn(async { snapctl_capture::macos::request_microphone_access() });
+        cx.spawn(async move |bar, cx| {
+            let result = worker.await;
+            let _ = bar.update(cx, |bar, cx| {
+                bar.message = Some(match result {
+                    Ok(()) => Notice::Info("Microphone access granted".into()),
+                    Err(error) => Notice::Error(error.to_string()),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn mac_pause(&self, cx: &mut Context<Self>) {
+        if let Some(control) = &self.mac_control {
+            control.toggle_pause();
+            cx.notify();
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn mac_stop(&self, cx: &mut Context<Self>) {
+        if let Some(control) = &self.mac_control {
+            control.stop();
+            cx.notify();
+        }
     }
 
     fn activate(&mut self, button: Control, window: &mut GpuiWindow, cx: &mut Context<Self>) {
@@ -462,6 +523,14 @@ impl CaptureBar {
         if button == Input {
             cx.defer(crate::audio_settings::open);
             return;
+        }
+        #[cfg(target_os = "macos")]
+        if self.busy {
+            match button {
+                Start => self.mac_stop(cx),
+                Pause => self.mac_pause(cx),
+                _ => {}
+            }
         }
         if self.busy {
             return;
@@ -531,6 +600,30 @@ impl CaptureBar {
                 }
                 .into(),
             ));
+            #[cfg(target_os = "macos")]
+            let mac_control = {
+                let control = snapctl_capture::macos::Control::default();
+                self.mac_control = Some(control.clone());
+                window.minimize_window();
+                cx.spawn(async move |bar, cx| {
+                    loop {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(80))
+                            .await;
+                        if !bar
+                            .update(cx, |bar, cx| {
+                                cx.notify();
+                                bar.busy
+                            })
+                            .unwrap_or(false)
+                        {
+                            break;
+                        }
+                    }
+                })
+                .detach();
+                control
+            };
             #[cfg(target_os = "linux")]
             let control = {
                 cx.defer(|cx| {
@@ -685,6 +778,11 @@ impl CaptureBar {
                     req,
                     #[cfg(target_os = "linux")]
                     options,
+                    #[cfg(target_os = "macos")]
+                    snapctl_capture::macos::Options {
+                        control: Some(&mac_control),
+                        ..Default::default()
+                    },
                 )?;
                 Ok::<_, anyhow::Error>(FinishedCapture::File(match outcome {
                     CaptureOutcome::SourceEnded => {
@@ -714,7 +812,25 @@ impl CaptureBar {
                             return;
                         }
                     }
+                    #[cfg(target_os = "macos")]
+                    {
+                        bar.mac_control = None;
+                        if std::mem::take(&mut bar.quit_after_capture)
+                            && result.as_ref().map_or_else(
+                                |error| error.is::<snapctl_capture::macos::Cancelled>(),
+                                |_| true,
+                            )
+                        {
+                            cx.quit();
+                            return;
+                        }
+                        cx.defer(crate::show);
+                    }
                     bar.message = Some(match result {
+                        #[cfg(target_os = "macos")]
+                        Err(error) if error.is::<snapctl_capture::macos::Cancelled>() => {
+                            Notice::Info("Selection cancelled".into())
+                        }
                         Ok(FinishedCapture::File(message)) => Notice::Info(message),
                         #[cfg(target_os = "linux")]
                         Ok(FinishedCapture::Screenshot(delivery)) => {
@@ -812,104 +928,126 @@ impl CaptureBar {
         let req = self.choices.request();
         #[cfg(target_os = "linux")]
         let screenshot = cx.global::<ScreenshotSettings>();
-        let (label, glyph, selected) = match control {
-            Screenshot => ("Screenshot", Some(icons::CAMERA), !self.choices.recording),
-            Record => ("Record", Some(icons::VIDEO), self.choices.recording),
-            Display => (
-                "Display",
-                Some(icons::DISPLAY),
-                req.source == Source::Display,
-            ),
-            Window => ("Window", Some(icons::WINDOW), req.source == Source::Window),
-            Region => ("Region", Some(icons::REGION), req.source == Source::Region),
-            Silent => ("Off", None, req.audio == Audio::Off),
-            Mic => ("Mic", None, req.audio == Audio::Microphone),
-            System => ("System", None, req.audio == Audio::System),
-            #[cfg(target_os = "linux")]
-            Both => ("Both", None, req.audio == Audio::Both),
-            #[cfg(target_os = "linux")]
-            Input => ("Devices", None, false),
-            #[cfg(target_os = "linux")]
-            CopyShot => ("Copy", None, screenshot.destination == Destination::Copy),
-            #[cfg(target_os = "linux")]
-            SaveShot => ("Save", None, screenshot.destination == Destination::Save),
-            #[cfg(target_os = "linux")]
-            BothShot => ("Both", None, screenshot.destination == Destination::Both),
-            #[cfg(target_os = "linux")]
-            ShotFormat => (screenshot.format.label(), None, false),
-            #[cfg(target_os = "linux")]
-            ShotOptions => ("Options…", None, false),
-            #[cfg(target_os = "linux")]
-            UseSoftware => ("Use Software", None, false),
-            #[cfg(target_os = "linux")]
-            TryCompatible => ("New compatible recording", None, false),
-            #[cfg(target_os = "linux")]
-            RevealRecovery => ("Reveal segments", None, false),
-            #[cfg(target_os = "linux")]
-            Recents => ("Recents", None, false),
-            #[cfg(target_os = "linux")]
-            RecordingOptions => ("Recording settings…", None, false),
-            Hide => ("Hide", None, false),
-            #[cfg(target_os = "linux")]
-            Delay => (
-                ["No delay", "Delay 3 s", "Delay 5 s", "Delay 10 s"][self.delay_index],
-                None,
-                false,
-            ),
-            #[cfg(target_os = "linux")]
-            Cursor => (
-                if self.choices.include_cursor {
-                    "Cursor on"
-                } else {
-                    "Cursor off"
-                },
-                None,
-                self.choices.include_cursor,
-            ),
-            #[cfg(target_os = "linux")]
-            Appearance => ("Appearance", Some(icons::APPEARANCE), false),
-            #[cfg(target_os = "linux")]
-            Mute => {
-                let muted = cx.global::<crate::audio_settings::AudioSettings>().muted();
-                (if muted { "Unmute mic" } else { "Mute mic" }, None, muted)
-            }
-            #[cfg(target_os = "linux")]
-            Pause => (
-                if self
-                    .control
-                    .as_ref()
-                    .is_some_and(|session| session.status().phase == Phase::Paused)
-                {
-                    "Resume"
-                } else {
-                    "Pause"
-                },
-                None,
-                false,
-            ),
-            #[cfg(target_os = "linux")]
-            Start if self.control.is_some() => (
-                match self.control.as_ref().unwrap().status().phase {
-                    Phase::Selecting
-                    | Phase::CheckingEncoder
-                    | Phase::ConfirmingSoftware
-                    | Phase::Countdown => "Cancel",
-                    Phase::Recording if !self.choices.recording => "Cancel",
-                    Phase::Recording | Phase::Paused => "Stop",
-                    Phase::Finalizing => "Saving…",
-                },
-                None,
-                false,
-            ),
-            Start if self.busy => ("In progress…", None, false),
-            #[cfg(target_os = "linux")]
-            Start if self.choices.recording => ("Record", None, false),
-            Start if self.choices.recording => ("Record 60 s", None, false),
-            #[cfg(target_os = "linux")]
-            Start => ("Capture", None, false),
-            #[cfg(not(target_os = "linux"))]
-            Start => ("Capture PNG", None, false),
-        };
+        let (label, glyph, selected) =
+            match control {
+                Screenshot => ("Screenshot", Some(icons::CAMERA), !self.choices.recording),
+                Record => ("Record", Some(icons::VIDEO), self.choices.recording),
+                Display => (
+                    "Display",
+                    Some(icons::DISPLAY),
+                    req.source == Source::Display,
+                ),
+                Window => ("Window", Some(icons::WINDOW), req.source == Source::Window),
+                Region => ("Region", Some(icons::REGION), req.source == Source::Region),
+                Silent => ("Off", None, req.audio == Audio::Off),
+                Mic => ("Mic", None, req.audio == Audio::Microphone),
+                System => ("System", None, req.audio == Audio::System),
+                #[cfg(target_os = "linux")]
+                Both => ("Both", None, req.audio == Audio::Both),
+                #[cfg(target_os = "linux")]
+                Input => ("Devices", None, false),
+                #[cfg(target_os = "linux")]
+                CopyShot => ("Copy", None, screenshot.destination == Destination::Copy),
+                #[cfg(target_os = "linux")]
+                SaveShot => ("Save", None, screenshot.destination == Destination::Save),
+                #[cfg(target_os = "linux")]
+                BothShot => ("Both", None, screenshot.destination == Destination::Both),
+                #[cfg(target_os = "linux")]
+                ShotFormat => (screenshot.format.label(), None, false),
+                #[cfg(target_os = "linux")]
+                ShotOptions => ("Options…", None, false),
+                #[cfg(target_os = "linux")]
+                UseSoftware => ("Use Software", None, false),
+                #[cfg(target_os = "linux")]
+                TryCompatible => ("New compatible recording", None, false),
+                #[cfg(target_os = "linux")]
+                RevealRecovery => ("Reveal segments", None, false),
+                #[cfg(target_os = "linux")]
+                Recents => ("Recents", None, false),
+                #[cfg(target_os = "linux")]
+                RecordingOptions => ("Recording settings…", None, false),
+                Hide => ("Hide", None, false),
+                #[cfg(target_os = "linux")]
+                Delay => (
+                    ["No delay", "Delay 3 s", "Delay 5 s", "Delay 10 s"][self.delay_index],
+                    None,
+                    false,
+                ),
+                #[cfg(target_os = "linux")]
+                Cursor => (
+                    if self.choices.include_cursor {
+                        "Cursor on"
+                    } else {
+                        "Cursor off"
+                    },
+                    None,
+                    self.choices.include_cursor,
+                ),
+                #[cfg(target_os = "linux")]
+                Appearance => ("Appearance", Some(icons::APPEARANCE), false),
+                #[cfg(target_os = "linux")]
+                Mute => {
+                    let muted = cx.global::<crate::audio_settings::AudioSettings>().muted();
+                    (if muted { "Unmute mic" } else { "Mute mic" }, None, muted)
+                }
+                #[cfg(target_os = "linux")]
+                Pause => (
+                    if self
+                        .control
+                        .as_ref()
+                        .is_some_and(|session| session.status().phase == Phase::Paused)
+                    {
+                        "Resume"
+                    } else {
+                        "Pause"
+                    },
+                    None,
+                    false,
+                ),
+                #[cfg(target_os = "linux")]
+                Start if self.control.is_some() => (
+                    match self.control.as_ref().unwrap().status().phase {
+                        Phase::Selecting
+                        | Phase::CheckingEncoder
+                        | Phase::ConfirmingSoftware
+                        | Phase::Countdown => "Cancel",
+                        Phase::Recording if !self.choices.recording => "Cancel",
+                        Phase::Recording | Phase::Paused => "Stop",
+                        Phase::Finalizing => "Saving…",
+                    },
+                    None,
+                    false,
+                ),
+                #[cfg(target_os = "macos")]
+                Pause => (
+                    if self.mac_control.as_ref().is_some_and(|control| {
+                        control.phase() == snapctl_capture::macos::Phase::Paused
+                    }) {
+                        "Resume"
+                    } else {
+                        "Pause"
+                    },
+                    None,
+                    false,
+                ),
+                #[cfg(target_os = "macos")]
+                Start if self.mac_control.is_some() => (
+                    match self.mac_control.as_ref().unwrap().phase() {
+                        snapctl_capture::macos::Phase::Selecting => "Cancel",
+                        snapctl_capture::macos::Phase::Recording
+                        | snapctl_capture::macos::Phase::Paused => "Stop",
+                        snapctl_capture::macos::Phase::Finalizing => "Saving…",
+                    },
+                    None,
+                    false,
+                ),
+                Start if self.busy => ("In progress…", None, false),
+                Start if self.choices.recording => ("Record", None, false),
+                #[cfg(target_os = "linux")]
+                Start => ("Capture", None, false),
+                #[cfg(not(target_os = "linux"))]
+                Start => ("Capture PNG", None, false),
+            };
         let disabled = self.busy && control != Hide;
         #[cfg(target_os = "linux")]
         let disabled = self
@@ -922,6 +1060,15 @@ impl CaptureBar {
                 UseSoftware => session.status().phase != Phase::ConfirmingSoftware,
                 _ => disabled,
             });
+        #[cfg(target_os = "macos")]
+        let disabled = self.mac_control.as_ref().map_or(disabled, |session| {
+            use snapctl_capture::macos::Phase;
+            match control {
+                Start => session.phase() == Phase::Finalizing,
+                Pause => !matches!(session.phase(), Phase::Recording | Phase::Paused),
+                _ => disabled,
+            }
+        });
         let primary = control == Start && !disabled;
         #[cfg(target_os = "linux")]
         let show_label = control != Appearance;
@@ -1121,7 +1268,18 @@ impl Render for CaptureBar {
                 ),
             }
         });
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "macos")]
+        let active_status = self.mac_control.as_ref().map(|control| {
+            use snapctl_capture::macos::Phase;
+            let (label, glyph) = match control.phase() {
+                Phase::Selecting => ("Choose a source in the macOS picker", icons::CLOCK),
+                Phase::Recording => ("Recording", icons::RECORDING),
+                Phase::Paused => ("Recording paused", icons::CLOCK),
+                Phase::Finalizing => ("Saving capture…", icons::CLOCK),
+            };
+            (label.into(), glyph, palette.accent, false)
+        });
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         let active_status = self.busy.then(|| {
             (
                 "Capture in progress…".into(),
@@ -1257,6 +1415,10 @@ impl Render for CaptureBar {
                             .child(
                                 row()
                                     .when(self.busy, |row| {
+                                        #[cfg(target_os = "macos")]
+                                        let row = row.when(self.choices.recording, |row| {
+                                            row.child(self.button(Pause, cx))
+                                        });
                                         #[cfg(target_os = "linux")]
                                         {
                                             if confirming {
@@ -1355,6 +1517,7 @@ pub fn capture_folder() -> PathBuf {
 fn save(
     request: Request,
     #[cfg(target_os = "linux")] options: LinuxOptions<'_>,
+    #[cfg(target_os = "macos")] options: snapctl_capture::macos::Options<'_>,
 ) -> anyhow::Result<(PathBuf, CaptureOutcome)> {
     let folder = capture_folder();
     std::fs::create_dir_all(&folder)?;
@@ -1374,6 +1537,9 @@ fn save(
     };
     #[cfg(not(target_os = "linux"))]
     let outcome = {
+        #[cfg(target_os = "macos")]
+        request.capture_macos(&path, options)?;
+        #[cfg(not(target_os = "macos"))]
         request.capture(&path)?;
         CaptureOutcome::Complete
     };

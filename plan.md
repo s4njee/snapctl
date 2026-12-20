@@ -179,6 +179,8 @@ Use the current local `xcalibur` working tree as the visual reference. The live 
 - [ ] **E09.2** As a Mac user, I can start from an NSStatusItem, grant screen and microphone access independently, and capture via [ScreenCaptureKit](https://developer.apple.com/documentation/screencapturekit/capturing-screen-content-in-macos). Test a Retina display, an external monitor, Spaces, app exclusion, denied access and relaunch.
 - [ ] **E09.3** As a Mac user, I can select a Core Audio input and independently include supported system audio. Feed compatible pixel buffers to VideoToolbox, verify [actual hardware use](https://developer.apple.com/documentation/videotoolbox/kvtcompressionpropertykey_usinghardwareacceleratedvideoencoder) for H.264 and HEVC, and offer offline software AV1 when hardware encoding is unavailable.
 
+On the M1 Max, the AppKit menu action reopened the GPUI bar. The Retina clock fixture produced a 960 × 604 PNG and H.264 clip. Interactive recording removed a 1.5-second pause and finalized a playable clip. Cancelling the native picker left no screenshot. The picker uses both bundle and window exclusions, and Snapctl rejects its own window if the picker returns it. External-display capture, Spaces, and the full permission-denial and relaunch sequence still need interactive confirmation.
+
 ### E10 · Modern codecs and animated exports — M3
 
 - [ ] **E10.1** As a user, I can choose a destination preset and see valid codec, container and audio combinations. Label each option Hardware, Software, Export only or Unavailable with a reason. Recheck the [FFmpeg encoder set](https://ffmpeg.org/ffmpeg-codecs.html), native APIs and packaged libraries at each release.

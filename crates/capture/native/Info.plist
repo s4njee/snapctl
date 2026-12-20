@@ -2,6 +2,12 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <key>CFBundleIdentifier</key>
+    <string>io.github.s4njee.snapctl.capture</string>
+    <key>CFBundleName</key>
+    <string>Snapctl Capture</string>
+    <key>NSScreenCaptureUsageDescription</key>
+    <string>Snapctl captures the window or display you choose in the macOS picker.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>Snapctl records your microphone when you choose Mic for a screen recording.</string>
 </dict>

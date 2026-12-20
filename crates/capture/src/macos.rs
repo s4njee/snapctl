@@ -1,0 +1,191 @@
+//! Rust control and publication around the native ScreenCaptureKit bridge.
+use crate::{Audio, Request, Source};
+use anyhow::{Context, Result, ensure};
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicU8, Ordering},
+    },
+    time::Duration,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Phase {
+    Selecting,
+    Recording,
+    Paused,
+    Finalizing,
+}
+
+#[derive(Default)]
+struct State {
+    phase: AtomicU8,
+    action: AtomicU8,
+}
+
+#[derive(Clone, Default)]
+pub struct Control(Arc<State>);
+
+impl Control {
+    pub fn phase(&self) -> Phase {
+        match self.0.phase.load(Ordering::Acquire) {
+            1 => Phase::Recording,
+            2 => Phase::Paused,
+            3 => Phase::Finalizing,
+            _ => Phase::Selecting,
+        }
+    }
+
+    pub fn stop(&self) {
+        self.0.action.store(2, Ordering::Release);
+    }
+
+    pub fn toggle_pause(&self) {
+        if matches!(self.phase(), Phase::Recording | Phase::Paused) {
+            let _ = self
+                .0
+                .action
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |value| {
+                    (value < 2).then_some(1_u8.saturating_sub(value))
+                });
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct Cancelled;
+
+impl std::fmt::Display for Cancelled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Selection cancelled")
+    }
+}
+
+impl std::error::Error for Cancelled {}
+
+#[derive(Default)]
+pub struct Options<'a> {
+    pub control: Option<&'a Control>,
+}
+
+fn helper() -> PathBuf {
+    if let Ok(executable) = std::env::current_exe()
+        && let Some(directory) = executable.parent()
+        && directory.ends_with("Contents/MacOS")
+    {
+        return directory.join("snapctl-sck");
+    }
+    PathBuf::from(concat!(env!("OUT_DIR"), "/snapctl-sck"))
+}
+
+pub fn request_microphone_access() -> Result<()> {
+    let result = Command::new(helper())
+        .arg("--microphone-access")
+        .output()
+        .context("Open the macOS microphone permission request")?;
+    ensure!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr).trim()
+    );
+    Ok(())
+}
+
+pub(crate) fn capture(request: Request, path: &Path, options: Options<'_>) -> Result<()> {
+    let mut command = Command::new(helper());
+    command
+        .arg(path)
+        .arg(match request.source {
+            Source::Fixture => "fixture",
+            Source::Window => "window",
+            Source::Display => "display",
+            Source::Region => "region",
+        })
+        .arg(request.seconds.unwrap_or_default().to_string())
+        .arg(if request.force_copy { "copy" } else { "direct" })
+        .arg(match request.audio {
+            Audio::Off => "off",
+            Audio::Microphone => "mic",
+            Audio::System => "system",
+        })
+        .arg(request.extension())
+        .arg(std::process::id().to_string());
+    let Some(control) = options.control else {
+        let result = command.output().context("Launch ScreenCaptureKit bridge")?;
+        if result.status.code() == Some(2) {
+            return Err(Cancelled.into());
+        }
+        ensure!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr).trim()
+        );
+        print!("{}", String::from_utf8_lossy(&result.stdout));
+        return Ok(());
+    };
+    let mut child = command
+        .arg("--interactive")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("Launch ScreenCaptureKit bridge")?;
+    let mut input = child.stdin.take().context("No capture control pipe")?;
+    let output = child.stdout.take().context("No capture status pipe")?;
+    let mut error = child.stderr.take().context("No capture error pipe")?;
+    std::thread::scope(|scope| {
+        let reader = scope.spawn(move || {
+            for line in BufReader::new(output)
+                .lines()
+                .map_while(std::result::Result::ok)
+            {
+                let phase = match line.as_str() {
+                    "state=recording" => Phase::Recording,
+                    "state=paused" => Phase::Paused,
+                    "state=finalizing" => Phase::Finalizing,
+                    _ => {
+                        println!("{line}");
+                        continue;
+                    }
+                };
+                control.0.phase.store(phase as u8, Ordering::Release);
+            }
+        });
+        let errors = scope.spawn(move || {
+            let mut detail = Vec::new();
+            error.read_to_end(&mut detail).map(|_| detail)
+        });
+        let mut action = 0;
+        let status = loop {
+            if let Some(status) = child.try_wait()? {
+                break status;
+            }
+            let next = control.0.action.load(Ordering::Acquire);
+            if action != next {
+                action = next;
+                let _ = input.write_all(match next {
+                    1 => b"pause\n",
+                    2 => b"stop\n",
+                    _ => b"resume\n",
+                });
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        };
+        drop(input);
+        reader.join().ok();
+        let detail = errors.join().unwrap_or_else(|_| Ok(Vec::new()))?;
+        if status.code() == Some(2) {
+            return Err(Cancelled.into());
+        }
+        ensure!(
+            status.success(),
+            "{}",
+            String::from_utf8_lossy(&detail).trim()
+        );
+        Ok(())
+    })
+}

@@ -6,6 +6,8 @@ mod bar;
 #[cfg(target_os = "linux")]
 mod history;
 mod icons;
+#[cfg(target_os = "macos")]
+mod mac_menu;
 #[cfg(target_os = "linux")]
 mod recents;
 #[cfg(target_os = "linux")]
@@ -84,6 +86,26 @@ fn main() {
             recovery_window::check_at_start(cx);
             shortcuts::install(cx);
             tray::install(cx, argument.as_deref() == Some("--autostart"));
+        }
+        #[cfg(target_os = "macos")]
+        if argument.as_deref() == Some("--menu-smoke-test") {
+            mac_menu::install(cx);
+            let bar = cx.windows()[0];
+            let _ = bar.update(cx, |_, window, _| window.remove_window());
+            mac_menu::smoke_open(cx);
+            cx.spawn(async |cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(500))
+                    .await;
+                cx.update(|cx| {
+                    assert_eq!(cx.windows().len(), 1);
+                    println!("Snapctl status menu reopened the capture bar");
+                    cx.quit();
+                });
+            })
+            .detach();
+        } else if !smoke {
+            mac_menu::install(cx);
         }
         if smoke {
             cx.spawn(async move |cx| {

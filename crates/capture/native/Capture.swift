@@ -10,22 +10,66 @@ struct Failure: Error, CustomStringConvertible {
     init(_ message: String) { description = message }
 }
 
+struct CancelledCapture: Error {}
+
+final class Controls: @unchecked Sendable {
+    enum Action { case run, pause, stop }
+    private let lock = NSLock()
+    private var action: Action = .run
+    var current: Action { lock.withLock { action } }
+
+    func listen() {
+        DispatchQueue.global().async {
+            while let line = readLine() {
+                self.lock.withLock {
+                    guard self.action != .stop else { return }
+                    switch line {
+                    case "pause": self.action = .pause
+                    case "resume": self.action = .run
+                    case "stop": self.action = .stop
+                    default: break
+                    }
+                }
+                if self.current == .stop { return }
+            }
+            self.lock.withLock { self.action = .stop }
+        }
+    }
+}
+
+func report(_ phase: String) {
+    print("state=\(phase)")
+    fflush(stdout)
+}
+
 @available(macOS 15, *)
-final class Picker: NSObject, SCContentSharingPickerObserver {
+final class Picker: NSObject, SCContentSharingPickerObserver, @unchecked Sendable {
+    private var parent: pid_t = 0
     private var request: CheckedContinuation<SCContentFilter, Error>?
 
-    @MainActor func choose(window: Bool) async throws -> SCContentFilter {
+    @MainActor func choose(window: Bool, parent: pid_t, controls: Controls) async throws -> SCContentFilter {
+        self.parent = parent
         let picker = SCContentSharingPicker.shared
         var config = SCContentSharingPickerConfiguration()
         config.allowedPickerModes = window ? .singleWindow : .singleDisplay
         config.allowsChangingSelectedContent = false
+        config.excludedBundleIDs = ["io.github.s4njee.snapctl"]
+        let windows = CGWindowListCopyWindowInfo([.excludeDesktopElements], kCGNullWindowID)
+            as? [[String: Any]] ?? []
+        config.excludedWindowIDs = windows.compactMap {
+            guard ($0[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == parent else { return nil }
+            return ($0[kCGWindowNumber as String] as? NSNumber)?.intValue
+        }
         picker.defaultConfiguration = config
         picker.add(self)
         picker.isActive = true
-        defer { picker.remove(self) }
+        let timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { _ in
+            if controls.current == .stop { self.finish(.failure(CancelledCapture())) }
+        }
+        defer { timer.invalidate(); picker.remove(self) }
         return try await withCheckedThrowingContinuation { continuation in
             request = continuation
-            picker.present()
+            picker.present(using: window ? .window : .display)
         }
     }
 
@@ -37,10 +81,18 @@ final class Picker: NSObject, SCContentSharingPickerObserver {
     }
 
     func contentSharingPicker(_ picker: SCContentSharingPicker, didCancelFor stream: SCStream?) {
-        finish(.failure(Failure("Selection cancelled")))
+        finish(.failure(CancelledCapture()))
     }
     func contentSharingPicker(_ picker: SCContentSharingPicker, didUpdateWith filter: SCContentFilter, for stream: SCStream?) {
-        finish(.success(filter))
+        if #available(macOS 15.2, *), filter.style == .window,
+           filter.includedWindows.contains(where: {
+               $0.owningApplication?.processID == parent
+                   || $0.owningApplication?.bundleIdentifier == "io.github.s4njee.snapctl"
+           }) {
+            finish(.failure(Failure("Choose a window outside Snapctl.")))
+        } else {
+            finish(.success(filter))
+        }
     }
     func contentSharingPickerStartDidFailWithError(_ error: Error) { finish(.failure(error)) }
 }
@@ -53,16 +105,20 @@ final class Writer: NSObject, SCStreamOutput, SCStreamDelegate {
     let sound: AVAssetWriterInput?
     let adaptor: AVAssetWriterInputPixelBufferAdaptor
     let copyPixels: Bool
-    let duration: CMTime
+    let duration: CMTime?
+    var pausedAt: CMTime?
+    var skipped = CMTime.zero
+    var rejectBefore = CMTime.invalid
+    var sourceEnded = false
     var first: CMTime?
     var last: CMTime?
     var frames = 0, drops = 0, copies = 0, audioPackets = 0
     var failure: Error?
 
-    init(_ url: URL, _ config: SCStreamConfiguration, copy: Bool, duration: Int) throws {
+    init(_ url: URL, _ config: SCStreamConfiguration, copy: Bool, duration: Int?) throws {
         file = try AVAssetWriter(outputURL: url, fileType: .mov)
         copyPixels = copy
-        self.duration = CMTime(value: Int64(duration), timescale: 1)
+        self.duration = duration.map { CMTime(value: Int64($0), timescale: 1) }
         let spec = [kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder as String: true]
         video = AVAssetWriterInput(mediaType: .video, outputSettings: [
             AVVideoCodecKey: AVVideoCodecType.h264,
@@ -88,18 +144,51 @@ final class Writer: NSObject, SCStreamOutput, SCStreamDelegate {
         guard file.startWriting() else { throw file.error ?? Failure("Cannot start hardware encoder") }
     }
 
+    func setPaused(_ paused: Bool) {
+        let now = CMClockGetTime(CMClockGetHostTimeClock())
+        if paused {
+            pausedAt = now
+        } else if let pausedAt {
+            skipped = skipped + (now - pausedAt)
+            self.pausedAt = nil
+            rejectBefore = now
+        }
+    }
+
+    private func shifted(_ sample: CMSampleBuffer, by offset: CMTime) throws -> CMSampleBuffer {
+        var timing = try sample.sampleTimingInfos()
+        for index in timing.indices {
+            timing[index].presentationTimeStamp = timing[index].presentationTimeStamp - offset
+            if timing[index].decodeTimeStamp.isValid {
+                timing[index].decodeTimeStamp = timing[index].decodeTimeStamp - offset
+            }
+        }
+        return try CMSampleBuffer(copying: sample, withNewTiming: timing)
+    }
+
     func stream(_ stream: SCStream, didStopWithError error: Error) {
-        queue.async { self.failure = error }
+        queue.async {
+            if (error as NSError).code == SCStreamError.Code.userStopped.rawValue {
+                self.sourceEnded = true
+            } else {
+                self.failure = error
+            }
+        }
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
         guard failure == nil, sample.isValid else { return }
-        let pts = sample.presentationTimeStamp
-        if let first, pts >= first + duration { return }
+        let original = sample.presentationTimeStamp
+        guard pausedAt == nil, original.isNumeric, !rejectBefore.isValid || original >= rejectBefore else { return }
+        let pts = original - skipped
+        if let first, let duration, pts >= first + duration { return }
         if type != .screen {
             if let first, pts >= first, let sound, sound.isReadyForMoreMediaData {
-                if sound.append(sample) { audioPackets += 1 }
-                else { failure = file.error ?? Failure("Audio write failed") }
+                do {
+                    let adjusted = skipped == .zero ? sample : try shifted(sample, by: skipped)
+                    if sound.append(adjusted) { audioPackets += 1 }
+                    else { failure = file.error ?? Failure("Audio write failed") }
+                } catch { failure = error }
             }
             return
         }
@@ -167,19 +256,39 @@ final class Writer: NSObject, SCStreamOutput, SCStreamDelegate {
         return SCContentFilter(desktopIndependentWindow: own)
     }
 
+    private func requireMicrophone() async throws {
+        guard await AVCaptureDevice.requestAccess(for: .audio) else {
+            throw Failure("Microphone access denied. Enable Snapctl in System Settings → Privacy & Security → Microphone.")
+        }
+    }
+
     func run() async throws {
-        defer { ticker?.invalidate(); fixture?.orderOut(nil) }
+        defer {
+            ticker?.invalidate()
+            fixture?.orderOut(nil)
+            SCContentSharingPicker.shared.isActive = false
+        }
         let args = CommandLine.arguments
-        guard args.count == 7, let seconds = Int(args[3]) else { throw Failure("Invalid capture request") }
+        if args.count == 2, args[1] == "--microphone-access" {
+            try await requireMicrophone()
+            return
+        }
+        guard (8...9).contains(args.count), let seconds = Int(args[3]), let parent = pid_t(args[7])
+        else { throw Failure("Invalid capture request") }
+        let interactive = args.last == "--interactive"
+        let controls = Controls()
+        if interactive { controls.listen() }
         let url = URL(fileURLWithPath: args[1])
         let filter: SCContentFilter
         if args[2] == "fixture" { filter = try await testSource() }
-        else { filter = try await Picker().choose(window: args[2] == "window") }
-        // A disconnected ReplayKit service can leave a start request pending indefinitely.
-        DispatchQueue.global().asyncAfter(deadline: .now() + .seconds(seconds + 20)) {
+        else { filter = try await Picker().choose(window: args[2] == "window", parent: parent, controls: controls) }
+        guard controls.current != .stop else { throw CancelledCapture() }
+        // Bind the watchdog to stream startup. Interactive recordings have no duration limit.
+        let startup = DispatchWorkItem {
             fputs("ScreenCaptureKit timed out. Check the logged-in desktop and try again.\n", stderr)
             exit(1)
         }
+        defer { startup.cancel() }
         let config = SCStreamConfiguration()
         let scale = CGFloat(filter.pointPixelScale)
         var rect = filter.contentRect
@@ -190,10 +299,12 @@ final class Writer: NSObject, SCStreamOutput, SCStreamDelegate {
         }
         config.width = Int(rect.width * scale) & ~1
         config.height = Int(rect.height * scale) & ~1
+        guard config.width >= 2, config.height >= 2 else { throw Failure("Invalid source dimensions") }
         config.showsCursor = false
         config.pixelFormat = kCVPixelFormatType_32BGRA
         config.minimumFrameInterval = CMTime(value: 1, timescale: 30)
         if args[6] == "png" {
+            DispatchQueue.global().asyncAfter(deadline: .now() + .seconds(20), execute: startup)
             let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
             let bitmap = NSBitmapImageRep(cgImage: image)
             guard let data = bitmap.representation(using: .png, properties: [:]) else { throw Failure("PNG failed") }
@@ -203,28 +314,50 @@ final class Writer: NSObject, SCStreamOutput, SCStreamDelegate {
         config.capturesAudio = args[5] == "system"
         config.captureMicrophone = args[5] == "mic"
         if config.captureMicrophone {
-            guard await AVCaptureDevice.requestAccess(for: .audio) else { throw Failure("Microphone access denied") }
+            try await requireMicrophone()
         }
-        let writer = try Writer(url, config, copy: args[4] == "copy", duration: seconds)
+        let writer = try Writer(url, config, copy: args[4] == "copy", duration: interactive ? nil : seconds)
         let stream = SCStream(filter: filter, configuration: config, delegate: writer)
         try stream.addStreamOutput(writer, type: .screen, sampleHandlerQueue: writer.queue)
         if config.capturesAudio || config.captureMicrophone {
             try stream.addStreamOutput(writer, type: config.capturesAudio ? .audio : .microphone,
                                        sampleHandlerQueue: writer.queue)
         }
+        guard controls.current != .stop else { throw CancelledCapture() }
+        DispatchQueue.global().asyncAfter(deadline: .now() + .seconds(20), execute: startup)
         try await stream.startCapture()
+        startup.cancel()
+        report("recording")
         let deadline = ContinuousClock.now + .seconds(seconds)
-        while ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(100))
-            if writer.queue.sync(execute: { writer.failure != nil }) { break }
+        var paused = false
+        while interactive || ContinuousClock.now < deadline {
+            let action = controls.current
+            if action == .stop || writer.queue.sync(execute: { writer.failure != nil || writer.sourceEnded }) { break }
+            if (action == .pause) != paused {
+                paused.toggle()
+                writer.queue.sync { writer.setPaused(paused) }
+                report(paused ? "paused" : "recording")
+            }
+            try await Task.sleep(for: .milliseconds(50))
         }
-        do { try await stream.stopCapture() }
-        catch { throw writer.queue.sync { writer.failure } ?? error }
+        report("finalizing")
+        if !writer.queue.sync(execute: { writer.sourceEnded }) {
+            do { try await stream.stopCapture() }
+            catch {
+                if (error as NSError).code != SCStreamError.Code.userStopped.rawValue {
+                    throw writer.queue.sync { writer.failure } ?? error
+                }
+            }
+        }
         try writer.queue.sync {
             if let failure = writer.failure { throw failure }
-            guard let first = writer.first, let last = writer.last, writer.frames > 0 else { throw Failure("No screen frames") }
+            guard let first = writer.first, let last = writer.last, writer.frames > 0 else {
+                if controls.current == .stop { throw CancelledCapture() }
+                throw Failure("No screen frames")
+            }
             if writer.sound != nil && writer.audioPackets == 0 { throw Failure("Selected audio source produced no samples") }
-            writer.file.endSession(atSourceTime: first + CMTime(value: Int64(seconds), timescale: 1))
+            let end = interactive ? last + config.minimumFrameInterval : first + CMTime(value: Int64(seconds), timescale: 1)
+            writer.file.endSession(atSourceTime: end)
             writer.video.markAsFinished()
             writer.sound?.markAsFinished()
             let adapter = MTLCreateSystemDefaultDevice()?.name ?? "Apple Silicon"
@@ -242,6 +375,7 @@ final class Writer: NSObject, SCStreamOutput, SCStreamDelegate {
         app.setActivationPolicy(.accessory)
         Task { @MainActor in
             do { try await Capture().run(); exit(0) }
+            catch is CancelledCapture { exit(2) }
             catch { fputs("\(error)\n", stderr); exit(1) }
         }
         app.run()
