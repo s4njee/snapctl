@@ -3,6 +3,8 @@ mod appearance;
 #[cfg(target_os = "linux")]
 mod audio_settings;
 mod bar;
+#[cfg(target_os = "linux")]
+mod history;
 mod icons;
 #[cfg(target_os = "linux")]
 mod recents;

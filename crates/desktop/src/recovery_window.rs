@@ -108,7 +108,10 @@ impl RecoveryWindow {
                     .spawn(async move {
                         session
                             .recover(&output)
-                            .map(Some)
+                            .map(|path| {
+                                crate::history::remember(&path);
+                                Some(path)
+                            })
                             .map_err(|error| format!("{error:#}"))
                     })
                     .await

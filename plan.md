@@ -84,6 +84,8 @@ A generated XWayland window was recorded until the second segment was being writ
 
 A 32 MiB test volume dropped below the safety threshold during capture. Snapctl warned, stopped and published a playable 4.17-second file. Moving the destination directory away during another capture stopped the writer and left two completed fragments in the local recovery journal. A file created at the destination during capture was preserved without replacement. A clock regression test covers detection of resume from sleep.
 
+Recent Captures followed an externally renamed file, showed its preview, exported all 90 frames to a new MP4 and renamed the source through the system dialog. Clearing history left the source and export files intact. With history off, a new Wayland PNG saved successfully and the history stayed empty. The Trash command moved a generated PNG into an isolated desktop Trash with its restoration metadata.
+
 ## Product and design
 
 The capture bar has two modes, **Screenshot** and **Record**. Both show Display, Window and Region, a thumbnail of the approved source, a delay control and one primary action. Record adds microphone, system sound and a compact quality selector. Show the active encoder and estimated disk use under Details. Save the last settings independently for each mode.
@@ -169,7 +171,7 @@ Use the current local `xcalibur` working tree as the visual reference. The live 
 
 - [x] **E08.1** As a user, I can recover an interrupted recording. Write short keyframe-aligned Matroska segments and an atomic session manifest in a private directory. On normal stop, remux into the requested compatible container, verify playback and then retire the segments. On restart, verify playable segments and offer Recover or Discard. Kill the writer during a segment and recover through the previous completed segment.
 - [x] **E08.2** As a user, I get a free-space estimate and a low-space warning. Reserve room to finalize, stop safely on disk pressure, and retain recoverable data after an unplugged drive, sleep or write error. Publish final files without overwriting existing ones.
-- [ ] **E08.3** As a user, I can browse, play, rename, reveal, re-export or trash recent captures. Handle externally moved files. Clearing history removes cached previews and entries without deleting originals. Offer a history-off mode.
+- [x] **E08.3** As a user, I can browse, play, rename, reveal, re-export or trash recent captures. Handle externally moved files. Clearing history removes cached previews and entries without deleting originals. Offer a history-off mode.
 
 ### E09 · Apple Silicon and menu bar — M0 and M2
 

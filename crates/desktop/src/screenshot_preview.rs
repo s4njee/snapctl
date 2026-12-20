@@ -110,7 +110,10 @@ impl Preview {
             let result = match destination.await {
                 Ok(Ok(Some(chosen))) => cx
                     .background_executor()
-                    .spawn(async move { screenshot::save_as(&png, chosen, format) })
+                    .spawn(async move {
+                        screenshot::save_as(&png, chosen, format)
+                            .inspect(|path| crate::history::remember(path))
+                    })
                     .await
                     .map(Some),
                 Ok(Ok(None)) => Ok(None),
@@ -138,7 +141,10 @@ impl Preview {
                 Ok(Some(folder)) => {
                     settings.folder = Some(folder.clone());
                     cx.background_executor()
-                        .spawn(async move { screenshot::save(&png, &settings, captured_at) })
+                        .spawn(async move {
+                            screenshot::save(&png, &settings, captured_at)
+                                .inspect(|path| crate::history::remember(path))
+                        })
                         .await
                         .map(|path| {
                             saved_folder = Some(folder);

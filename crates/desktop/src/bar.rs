@@ -154,6 +154,8 @@ enum Control {
     TryCompatible,
     #[cfg(target_os = "linux")]
     RevealRecovery,
+    #[cfg(target_os = "linux")]
+    Recents,
 }
 
 use Control::*;
@@ -201,6 +203,8 @@ const CONTROLS: &[Control] = &[
     TryCompatible,
     #[cfg(target_os = "linux")]
     RevealRecovery,
+    #[cfg(target_os = "linux")]
+    Recents,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -256,7 +260,7 @@ impl Choices {
             #[cfg(target_os = "linux")]
             Input | Delay | Mute | Pause | Appearance | CopyShot | SaveShot | BothShot
             | ShotFormat | ShotOptions | RecordingOptions | UseSoftware | TryCompatible
-            | RevealRecovery => (),
+            | RevealRecovery | Recents => (),
             Hide | Start => (),
         }
     }
@@ -486,6 +490,10 @@ impl CaptureBar {
                 window.focus(&self.focus[button as usize], cx);
                 return;
             }
+            Recents => {
+                cx.defer(crate::recents::open);
+                return;
+            }
             RecordingOptions => {
                 cx.defer(crate::recording_options::open);
                 return;
@@ -666,7 +674,12 @@ impl CaptureBar {
                 #[cfg(target_os = "linux")]
                 if req.seconds.is_none() {
                     return screenshot::capture(req, options, &screenshot_settings, &clipboard)
-                        .map(FinishedCapture::Screenshot);
+                        .map(|delivery| {
+                            if let Some(path) = delivery.saved_path() {
+                                crate::history::remember(&path);
+                            }
+                            FinishedCapture::Screenshot(delivery)
+                        });
                 }
                 let (path, outcome) = save(
                     req,
@@ -832,6 +845,8 @@ impl CaptureBar {
             TryCompatible => ("New compatible recording", None, false),
             #[cfg(target_os = "linux")]
             RevealRecovery => ("Reveal segments", None, false),
+            #[cfg(target_os = "linux")]
+            Recents => ("Recents", None, false),
             #[cfg(target_os = "linux")]
             RecordingOptions => ("Recording settings…", None, false),
             Hide => ("Hide", None, false),
@@ -1313,14 +1328,16 @@ impl Render for CaptureBar {
                                                 }),
                                         )
                                     }
-                                    _ => status.when(
-                                        self.choices.recording && !self.busy,
-                                        |status| {
-                                            status.justify_between().child(
-                                                self.button(RecordingOptions, cx).flex_shrink_0(),
-                                            )
-                                        },
-                                    ),
+                                    _ => status.when(!self.busy, |status| {
+                                        status.justify_between().child(
+                                            row()
+                                                .flex_shrink_0()
+                                                .when(self.choices.recording, |row| {
+                                                    row.child(self.button(RecordingOptions, cx))
+                                                })
+                                                .child(self.button(Recents, cx)),
+                                        )
+                                    }),
                                 };
                                 status
                             }),
@@ -1350,7 +1367,11 @@ fn save(
     let extension = request.extension();
     let path = folder.join(format!("Snapctl-{timestamp}.{extension}"));
     #[cfg(target_os = "linux")]
-    let outcome = request.capture_linux(&path, options)?;
+    let outcome = {
+        let result = request.capture_linux(&path, options)?;
+        crate::history::remember(&path);
+        result
+    };
     #[cfg(not(target_os = "linux"))]
     let outcome = {
         request.capture(&path)?;
