@@ -127,7 +127,7 @@ enum Control {
     Silent,
     Mic,
     System,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     Both,
     #[cfg(target_os = "linux")]
     Input,
@@ -146,7 +146,7 @@ enum Control {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     Pause,
     Start,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     RecordingOptions,
     #[cfg(target_os = "linux")]
     UseSoftware,
@@ -176,7 +176,7 @@ const CONTROLS: &[Control] = &[
     Silent,
     Mic,
     System,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     Both,
     #[cfg(target_os = "linux")]
     Input,
@@ -195,7 +195,7 @@ const CONTROLS: &[Control] = &[
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     Pause,
     Start,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     RecordingOptions,
     #[cfg(target_os = "linux")]
     UseSoftware,
@@ -253,7 +253,7 @@ impl Choices {
             Silent => self.audio = Audio::Off,
             Mic => self.audio = Audio::Microphone,
             System => self.audio = Audio::System,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             Both => self.audio = Audio::Both,
             #[cfg(target_os = "linux")]
             Cursor => self.include_cursor = !self.include_cursor,
@@ -262,7 +262,7 @@ impl Choices {
             | ShotFormat | ShotOptions | RecordingOptions | UseSoftware | TryCompatible
             | RevealRecovery | Recents => (),
             #[cfg(target_os = "macos")]
-            Pause => (),
+            Pause | RecordingOptions => (),
             Hide | Start => (),
         }
     }
@@ -458,6 +458,15 @@ impl CaptureBar {
     }
 
     #[cfg(target_os = "macos")]
+    pub fn mac_notice(&mut self, result: anyhow::Result<String>, cx: &mut Context<Self>) {
+        self.message = Some(match result {
+            Ok(message) => Notice::Info(message),
+            Err(error) => Notice::Error(error.to_string()),
+        });
+        cx.notify();
+    }
+
+    #[cfg(target_os = "macos")]
     pub fn mac_pause(&self, cx: &mut Context<Self>) {
         if let Some(control) = &self.mac_control {
             control.toggle_pause();
@@ -573,6 +582,11 @@ impl CaptureBar {
             }
             _ => {}
         }
+        #[cfg(target_os = "macos")]
+        if button == RecordingOptions {
+            cx.defer(crate::mac_settings::open);
+            return;
+        }
         self.message = None;
         #[cfg(target_os = "linux")]
         let compatible = button == TryCompatible;
@@ -592,7 +606,7 @@ impl CaptureBar {
                         Audio::Off => "Record 60 seconds · audio off",
                         Audio::Microphone => "Record 60 seconds · microphone",
                         Audio::System => "Record 60 seconds · system audio",
-                        #[cfg(target_os = "linux")]
+                        #[cfg(any(target_os = "linux", target_os = "macos"))]
                         Audio::Both => "Record 60 seconds · microphone and system audio",
                     }
                 } else {
@@ -603,6 +617,7 @@ impl CaptureBar {
             #[cfg(target_os = "macos")]
             let mac_control = {
                 let control = snapctl_capture::macos::Control::default();
+                cx.defer(crate::mac_settings::close);
                 self.mac_control = Some(control.clone());
                 window.minimize_window();
                 cx.spawn(async move |bar, cx| {
@@ -746,6 +761,8 @@ impl CaptureBar {
                 }
                 settings
             };
+            #[cfg(target_os = "macos")]
+            let mac_settings = cx.global::<crate::mac_settings::Settings>().clone();
             let worker = cx.background_executor().spawn(async move {
                 #[cfg(target_os = "linux")]
                 let mut previous = portal
@@ -781,7 +798,8 @@ impl CaptureBar {
                     #[cfg(target_os = "macos")]
                     snapctl_capture::macos::Options {
                         control: Some(&mac_control),
-                        ..Default::default()
+                        codec: mac_settings.codec,
+                        microphone: mac_settings.microphone.as_deref(),
                     },
                 )?;
                 Ok::<_, anyhow::Error>(FinishedCapture::File(match outcome {
@@ -942,7 +960,7 @@ impl CaptureBar {
                 Silent => ("Off", None, req.audio == Audio::Off),
                 Mic => ("Mic", None, req.audio == Audio::Microphone),
                 System => ("System", None, req.audio == Audio::System),
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 Both => ("Both", None, req.audio == Audio::Both),
                 #[cfg(target_os = "linux")]
                 Input => ("Devices", None, false),
@@ -964,7 +982,7 @@ impl CaptureBar {
                 RevealRecovery => ("Reveal segments", None, false),
                 #[cfg(target_os = "linux")]
                 Recents => ("Recents", None, false),
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 RecordingOptions => ("Recording settings…", None, false),
                 Hide => ("Hide", None, false),
                 #[cfg(target_os = "linux")]
@@ -1384,10 +1402,15 @@ impl Render for CaptureBar {
                                                 Silent,
                                                 Mic,
                                                 System,
-                                                #[cfg(target_os = "linux")]
+                                                #[cfg(any(
+                                                    target_os = "linux",
+                                                    target_os = "macos"
+                                                ))]
                                                 Both,
                                                 #[cfg(target_os = "linux")]
                                                 Input,
+                                                #[cfg(target_os = "macos")]
+                                                RecordingOptions,
                                             ]
                                             .map(|btn| self.button(btn, cx)),
                                         )
@@ -1511,7 +1534,13 @@ impl Render for CaptureBar {
 pub fn capture_folder() -> PathBuf {
     std::env::var_os("SNAPCTL_OUTPUT")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("captures"))
+        .unwrap_or_else(|| {
+            #[cfg(target_os = "macos")]
+            if let Some(home) = std::env::var_os("HOME") {
+                return PathBuf::from(home).join("Movies/Snapctl");
+            }
+            PathBuf::from("captures")
+        })
 }
 
 fn save(

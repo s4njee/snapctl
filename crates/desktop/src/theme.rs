@@ -671,6 +671,7 @@ mod tests {
 
     #[test]
     fn system_theme_and_motion_follow_desktop_with_high_contrast_priority() {
+        assert_eq!(Scale::ExtraLarge.factor(), 1.5);
         let preferences = Preferences {
             theme: Theme::System,
             tint: Tint::Blue,

@@ -8,6 +8,8 @@ mod history;
 mod icons;
 #[cfg(target_os = "macos")]
 mod mac_menu;
+#[cfg(target_os = "macos")]
+mod mac_settings;
 #[cfg(target_os = "linux")]
 mod recents;
 #[cfg(target_os = "linux")]
@@ -38,8 +40,12 @@ fn show(cx: &mut App) {
         .into_iter()
         .find_map(|window| window.downcast::<CaptureBar>())
     {
-        bar.update(cx, |_, window, _| window.activate_window())
-            .unwrap();
+        bar.update(cx, |_, window, _| {
+            #[cfg(target_os = "macos")]
+            mac_menu::restore_window(window);
+            window.activate_window();
+        })
+        .unwrap();
     } else {
         let dimensions = theme::window_size(cx, 560., 244.);
         let bounds = Bounds::centered(None, dimensions, cx);
@@ -68,6 +74,8 @@ fn main() {
     app.on_reopen(show);
     app.run(move |cx| {
         theme::install(cx);
+        #[cfg(target_os = "macos")]
+        cx.set_global(mac_settings::Settings::load());
         #[cfg(target_os = "linux")]
         {
             cx.set_global(audio_settings::AudioSettings::load());
@@ -100,6 +108,30 @@ fn main() {
                 cx.update(|cx| {
                     assert_eq!(cx.windows().len(), 1);
                     println!("Snapctl status menu reopened the capture bar");
+                    let bar = cx.windows()[0];
+                    bar.update(cx, |_, window, _| window.minimize_window())
+                        .unwrap();
+                    mac_menu::smoke_open(cx);
+                });
+                cx.background_executor()
+                    .timer(Duration::from_millis(500))
+                    .await;
+                cx.update(|cx| {
+                    let bar = cx.windows()[0];
+                    bar.update(cx, |_, window, _| {
+                        assert!(!mac_menu::window_is_minimized(window))
+                    })
+                    .unwrap();
+                    mac_menu::smoke_settings(cx);
+                });
+                cx.background_executor()
+                    .timer(Duration::from_millis(500))
+                    .await;
+                cx.update(|cx| {
+                    assert_eq!(cx.windows().len(), 2);
+                    println!(
+                        "Snapctl status menu restored the capture bar and opened recording settings"
+                    );
                     cx.quit();
                 });
             })

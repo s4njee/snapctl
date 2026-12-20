@@ -3,10 +3,11 @@ use gpui::{App, Global};
 use objc2::{
     DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained, sel,
 };
-use objc2_app_kit::{NSImage, NSMenu, NSMenuItem, NSStatusBar, NSStatusItem};
+use objc2_app_kit::{NSImage, NSMenu, NSMenuItem, NSStatusBar, NSStatusItem, NSView, NSWindow};
 use objc2_foundation::{NSObject, NSString};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Command {
     Open,
     Screenshot,
@@ -14,6 +15,8 @@ enum Command {
     Pause,
     Stop,
     MicrophoneAccess,
+    Settings,
+    ExportAv1,
     Quit,
 }
 
@@ -24,6 +27,8 @@ const ITEMS: &[(&str, Command)] = &[
     ("Pause or Resume", Command::Pause),
     ("Stop Recording", Command::Stop),
     ("Microphone Access…", Command::MicrophoneAccess),
+    ("Recording Settings…", Command::Settings),
+    ("Export Recording as AV1…", Command::ExportAv1),
     ("Quit Snapctl", Command::Quit),
 ];
 
@@ -123,6 +128,8 @@ fn dispatch(command: Command, cx: &mut App) {
     };
     match command {
         Command::Open => crate::show(cx),
+        Command::Settings => crate::mac_settings::open(cx),
+        Command::ExportAv1 => crate::mac_settings::export_av1(cx),
         Command::MicrophoneAccess => {
             crate::show(cx);
             if let Some(bar) = get_bar(cx) {
@@ -154,8 +161,39 @@ fn dispatch(command: Command, cx: &mut App) {
     }
 }
 
+pub fn smoke_settings(cx: &App) {
+    let index = ITEMS
+        .iter()
+        .position(|(_, command)| *command == Command::Settings)
+        .unwrap();
+    cx.global::<MacMenu>()
+        .menu
+        .performActionForItemAtIndex(index as isize);
+}
+
 pub fn smoke_open(cx: &App) {
     let app = cx.global::<MacMenu>();
     assert!(app.item.menu(MainThreadMarker::new().unwrap()).is_some());
     app.menu.performActionForItemAtIndex(0);
+}
+
+fn native_window(window: &gpui::Window) -> Option<Retained<NSWindow>> {
+    let RawWindowHandle::AppKit(handle) = HasWindowHandle::window_handle(window).ok()?.as_raw()
+    else {
+        return None;
+    };
+    // GPUI borrows the AppKit content view for the lifetime of this window handle.
+    unsafe { handle.ns_view.cast::<NSView>().as_ref() }.window()
+}
+
+pub fn restore_window(window: &gpui::Window) {
+    if let Some(window) = native_window(window)
+        && window.isMiniaturized()
+    {
+        window.deminiaturize(None);
+    }
+}
+
+pub fn window_is_minimized(window: &gpui::Window) -> bool {
+    native_window(window).is_some_and(|window| window.isMiniaturized())
 }

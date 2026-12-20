@@ -66,7 +66,7 @@ pub enum Audio {
     Off,
     Microphone,
     System,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     Both,
 }
 

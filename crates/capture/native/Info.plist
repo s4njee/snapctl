@@ -9,6 +9,6 @@
     <key>NSScreenCaptureUsageDescription</key>
     <string>Snapctl captures the window or display you choose in the macOS picker.</string>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Snapctl records your microphone when you choose Mic for a screen recording.</string>
+    <string>Snapctl records your microphone when you choose Mic or Both for a screen recording.</string>
 </dict>
 </plist>

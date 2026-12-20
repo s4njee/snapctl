@@ -2,7 +2,22 @@ use anyhow::{Context, Result, bail, ensure};
 use snapctl_capture::{Audio, Request, Source};
 
 fn main() -> Result<()> {
-    let mut args = std::env::args_os().skip(1);
+    let mut args = std::env::args_os().skip(1).peekable();
+    #[cfg(target_os = "macos")]
+    if args.peek().is_some_and(|arg| arg == "--microphones") {
+        for device in snapctl_capture::macos::microphones()? {
+            println!("{}\t{}", device.id, device.name);
+        }
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    if args.peek().is_some_and(|arg| arg == "--export-av1") {
+        args.next();
+        let source = args.next().context("AV1 export source")?;
+        let output = args.next().context("AV1 export destination")?;
+        ensure!(args.next().is_none(), "Pass one source and one destination");
+        return snapctl_capture::macos::export_av1(source.as_ref(), output.as_ref());
+    }
     let path = args.next().context(
         "usage: probe OUTPUT [--seconds N | --still] [--copy] [--encoder auto|software|GPU] [--codec h264|hevc|hevc10|av1|av110] [--cursor] [--display | --region X,Y,W,H | --fixture | --xid XID] [--size source|1080p|1440p|4k] [--fps 24|30|60] [--bitrate KBPS | --quality compact|standard|high]",
     )?;
@@ -18,6 +33,10 @@ fn main() -> Result<()> {
     use snapctl_capture::recording::{
         Codec, EncoderChoice, FrameRate, Quality, RateControl, Resolution,
     };
+    #[cfg(target_os = "macos")]
+    let mut options = snapctl_capture::macos::Options::default();
+    #[cfg(target_os = "macos")]
+    let mut microphone = None;
     while let Some(flag) = args.next() {
         match flag.to_str() {
             Some("--copy") => req.force_copy = true,
@@ -32,6 +51,16 @@ fn main() -> Result<()> {
                     "auto" => EncoderChoice::Auto,
                     "software" => EncoderChoice::Software,
                     id => EncoderChoice::Gpu(id.to_owned()),
+                };
+            }
+            #[cfg(target_os = "macos")]
+            Some("--codec") => {
+                options.codec = match args.next().context("codec")?.to_str() {
+                    Some("h264") => snapctl_capture::macos::Codec::H264,
+                    Some("hevc") => snapctl_capture::macos::Codec::Hevc,
+                    _ => bail!(
+                        "Choose h264 or hevc for recording. Use --export-av1 for offline AV1."
+                    ),
                 };
             }
             #[cfg(target_os = "linux")]
@@ -120,8 +149,22 @@ fn main() -> Result<()> {
             Some("--separate-audio") => {
                 options.devices.tracks = snapctl_capture::audio::TrackLayout::Separate
             }
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             Some("--both") => req.audio = Audio::Both,
+            #[cfg(target_os = "macos")]
+            Some("--mic-device") => {
+                microphone = Some(
+                    args.next()
+                        .context("Microphone device identifier")?
+                        .into_string()
+                        .map_err(|_| anyhow::anyhow!("Microphone IDs must be UTF-8"))?,
+                );
+                req.audio = if matches!(req.audio, Audio::System | Audio::Both) {
+                    Audio::Both
+                } else {
+                    Audio::Microphone
+                };
+            }
             #[cfg(target_os = "linux")]
             Some("--mic-device") => {
                 options.devices.microphone = Some(
@@ -195,8 +238,11 @@ fn main() -> Result<()> {
         }
         Ok(())
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
     {
-        req.capture(output)
+        options.microphone = microphone.as_deref();
+        req.capture_macos(output, options)
     }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    req.capture(output)
 }
