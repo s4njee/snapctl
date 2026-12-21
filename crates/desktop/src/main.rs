@@ -128,10 +128,13 @@ fn main() {
                     let bar = cx.windows()[0];
                     bar.update(cx, |_, window, _| window.minimize_window())
                         .unwrap();
-                    mac_menu::smoke_open(cx);
                 });
                 cx.background_executor()
-                    .timer(Duration::from_millis(500))
+                    .timer(Duration::from_millis(600))
+                    .await;
+                cx.update(|cx| mac_menu::smoke_open(cx));
+                cx.background_executor()
+                    .timer(Duration::from_millis(650))
                     .await;
                 cx.update(|cx| {
                     let bar = cx.windows()[0];
