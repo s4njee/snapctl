@@ -4,12 +4,22 @@ use gpui::{
     App, Bounds, Context, Div, FocusHandle, KeyDownEvent, Render, Role, Stateful, Window,
     WindowBounds, WindowOptions, div, prelude::*, px, size,
 };
-use snapctl_capture::export::{self, Capabilities, Control, Crop, Edits, Media, Preset, Quality};
+use snapctl_capture::export::{
+    self, Capabilities, Control, Crop, Edits, Media, Preset, Quality,
+    animation::{self, Dither, Gif, Repeat},
+};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Destination {
+    #[default]
+    Video,
+    Gif,
+}
 
 struct Panel {
     source: PathBuf,
@@ -17,7 +27,9 @@ struct Panel {
     capabilities: Option<Arc<Capabilities>>,
     media: Option<Media>,
     preset: Preset,
-    fields: [String; 5],
+    fields: [String; 6],
+    destination: Destination,
+    dither: Dither,
     selected_field: Option<usize>,
     quality: Quality,
     remove_audio: bool,
@@ -95,6 +107,8 @@ pub fn open(source: PathBuf, cx: &mut App) {
                     media: None,
                     preset: Preset::Compatible,
                     fields: Default::default(),
+                    destination: Destination::Video,
+                    dither: Dither::default(),
                     selected_field: None,
                     quality: Quality::Standard,
                     remove_audio: false,
@@ -115,7 +129,7 @@ pub fn open(source: PathBuf, cx: &mut App) {
 
 impl Panel {
     fn edits(&self) -> Result<Edits> {
-        let [start, end, crop, width, fps] = &self.fields;
+        let [start, end, crop, width, fps, _] = &self.fields;
         let crop = if crop.is_empty() {
             None
         } else {
@@ -173,16 +187,30 @@ impl Panel {
             return;
         }
         let preset = self.preset;
+        let kind = self.destination;
         let job = self.edits().and_then(|edits| {
             let duration = edits.duration(media)?;
-            if edits.stream_copy {
-                edits.check_copy(media, preset)?;
-            } else {
-                capabilities.encoder(preset)?;
-            }
-            Ok((edits, duration))
+            let gif = match kind {
+                Destination::Gif => {
+                    animation::gif_available(&capabilities)?;
+                    animation::size(edits, media)?;
+                    Some(Gif {
+                        dither: self.dither,
+                        repeat: self.repeat()?,
+                    })
+                }
+                Destination::Video => {
+                    if edits.stream_copy {
+                        edits.check_copy(media, preset)?;
+                    } else {
+                        capabilities.encoder(preset)?;
+                    }
+                    None
+                }
+            };
+            Ok((edits, duration, gif))
         });
-        let (edits, duration) = match job {
+        let (edits, duration, gif) = match job {
             Ok(job) => job,
             Err(error) => {
                 self.notice = Some(error.to_string());
@@ -201,7 +229,11 @@ impl Panel {
                 .file_stem()
                 .and_then(|name| name.to_str())
                 .unwrap_or("Snapctl");
-            let suggestion = format!("{stem}-export.{}", preset.extension());
+            let extension = match kind {
+                Destination::Video => preset.extension(),
+                Destination::Gif => "gif",
+            };
+            let suggestion = format!("{stem}-export.{extension}");
             cx.prompt_for_new_path(parent, Some(&suggestion))
         });
         cx.spawn(async move |panel, cx| {
@@ -224,14 +256,25 @@ impl Panel {
                 let progress = control.clone();
                 let source = source.clone();
                 let worker = cx.background_executor().spawn(async move {
-                    export::render(
-                        &source,
-                        &destination,
-                        preset,
-                        edits,
-                        &capabilities,
-                        &control,
-                    )?;
+                    if let Some(gif) = gif {
+                        animation::render_gif(
+                            &source,
+                            &destination,
+                            edits,
+                            gif,
+                            &capabilities,
+                            &control,
+                        )?;
+                    } else {
+                        export::render(
+                            &source,
+                            &destination,
+                            preset,
+                            edits,
+                            &capabilities,
+                            &control,
+                        )?;
+                    }
                     Ok::<_, anyhow::Error>(Some(destination))
                 });
                 let view = panel.clone();
@@ -389,18 +432,130 @@ impl Panel {
             )
     }
 
+    fn repeat(&self) -> Result<Repeat> {
+        Ok(
+            match field_value::<u16>(&self.fields[5], "number of plays")?.unwrap_or(0) {
+                0 => Repeat::Forever,
+                1 => Repeat::Once,
+                plays => Repeat::Additional(plays - 1),
+            },
+        )
+    }
+
     fn edit_controls(&self, cx: &Context<Self>) -> Div {
         let end = self
             .media
             .as_ref()
             .map_or_else(|| "End".into(), |media| format!("{:.3}", media.duration));
+        let gif = self.destination == Destination::Gif;
+        let width_hint = if gif { "Up to 480" } else { "Source" };
+        let fps_hint = if gif { "10" } else { "Source" };
+        let info = self
+            .media
+            .as_ref()
+            .and_then(|media| animation::size(self.edits().ok()?, media).ok());
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(button(
+                        "mode-video",
+                        div().child("Video"),
+                        !self.working,
+                        !gif,
+                        cx,
+                        |panel, cx| {
+                            panel.destination = Destination::Video;
+                            panel.last_destination = None;
+                            cx.notify();
+                        },
+                    ))
+                    .child(button(
+                        "mode-gif",
+                        div().child("Animated GIF"),
+                        !self.working,
+                        gif,
+                        cx,
+                        |panel, cx| {
+                            panel.destination = Destination::Gif;
+                            panel.last_destination = None;
+                            cx.notify();
+                        },
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(self.field(0, "Start (s)", "0".into(), 85., cx))
+                    .child(self.field(1, "End (s)", end, 85., cx))
+                    .child(self.field(2, "Crop x,y,w,h", "Whole frame".into(), 132., cx))
+                    .child(self.field(3, "Width", width_hint.into(), 80., cx))
+                    .child(self.field(4, "FPS", fps_hint.into(), 64., cx))
+                    .when(gif, |row| {
+                        row.child(self.field(5, "Plays", "Forever".into(), 75., cx))
+                    }),
+            )
+            .when(!gif, |panel| panel.child(self.video_controls(cx)))
+            .when(gif, |panel| {
+                panel
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .flex_wrap()
+                            .children(Dither::ALL.map(|dither| {
+                                button(
+                                    dither.label(),
+                                    div().child(dither.label()),
+                                    !self.working,
+                                    self.dither == dither,
+                                    cx,
+                                    move |panel, cx| {
+                                        panel.dither = dither;
+                                        cx.notify();
+                                    },
+                                )
+                            })),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(Palette::current(cx).muted)
+                            .child(info.map_or_else(
+                                || "Choose a valid range and size. GIF omits audio.".into(),
+                                |size| {
+                                    let repeats = self.repeat().map_or_else(
+                                        |_| "Invalid play count".into(),
+                                        |repeat| match repeat {
+                                            Repeat::Forever => "Loops forever".into(),
+                                            Repeat::Once => "Plays once".into(),
+                                            Repeat::Additional(count) => {
+                                                format!("Plays {} times", count + 1)
+                                            }
+                                        },
+                                    );
+                                    format!(
+                                        "{} × {} · {} fps · {repeats} · About {:.1} MB · No audio",
+                                        size.width,
+                                        size.height,
+                                        size.fps,
+                                        size.gif_estimate() as f64 / 1_000_000.
+                                    )
+                                },
+                            )),
+                    )
+            })
+    }
+
+    fn video_controls(&self, cx: &Context<Self>) -> Div {
         div().flex().flex_col().gap_2()
-            .child(div().flex().gap_2().flex_wrap()
-                .child(self.field(0, "Start (s)", "0".into(), 92., cx))
-                .child(self.field(1, "End (s)", end, 92., cx))
-                .child(self.field(2, "Crop x,y,w,h", "Whole frame".into(), 148., cx))
-                .child(self.field(3, "Width", "Source".into(), 82., cx))
-                .child(self.field(4, "FPS", "Source".into(), 67., cx)))
             .child(div().flex().gap_2().flex_wrap()
                 .children([Quality::Compact, Quality::Standard, Quality::High].map(|quality| {
                     button(quality.label(), div().child(quality.label()), !self.working,
@@ -493,7 +648,10 @@ impl Render for Panel {
             && self
                 .capabilities
                 .as_ref()
-                .is_some_and(|caps| self.stream_copy || caps.encoder(self.preset).is_ok());
+                .is_some_and(|caps| match self.destination {
+                    Destination::Video => self.stream_copy || caps.encoder(self.preset).is_ok(),
+                    Destination::Gif => animation::gif_available(caps).is_ok(),
+                });
         div()
             .track_focus(&self.focus)
             .size_full()
@@ -517,43 +675,56 @@ impl Render for Panel {
             }))
             .child(div().text_color(palette.muted).child(source))
             .child(self.edit_controls(cx))
-            .child(
-                div()
-                    .id("export-presets")
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .gap_2()
-                    .overflow_y_scroll()
-                    .children(Preset::ALL.into_iter().enumerate().map(|(index, preset)| {
-                        let capability =
-                            self.capabilities.as_ref().map(|caps| caps.encoder(preset));
-                        let description = match &capability {
-                            Some(Ok(_)) => "Export only · Software".into(),
-                            Some(Err(error)) => format!("Unavailable · {error}"),
-                            None => "Checking FFmpeg…".into(),
-                        };
-                        let row = div().child(preset.label()).child(
-                            div()
-                                .text_sm()
-                                .text_color(palette.muted)
-                                .child(format!("{} · {description}", preset.details())),
-                        );
-                        button(
-                            ("export-preset", index),
-                            row,
-                            !self.working
-                                && (self.stream_copy || matches!(capability, Some(Ok(_)))),
-                            self.preset == preset,
-                            cx,
-                            move |panel, cx| {
-                                panel.preset = preset;
-                                cx.notify();
-                            },
-                        )
-                    })),
-            )
+            .when(self.destination == Destination::Video, |panel| {
+                panel.child(
+                    div()
+                        .id("export-presets")
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .gap_2()
+                        .overflow_y_scroll()
+                        .children(Preset::ALL.into_iter().enumerate().map(|(index, preset)| {
+                            let capability =
+                                self.capabilities.as_ref().map(|caps| caps.encoder(preset));
+                            let description = match &capability {
+                                Some(Ok(_)) => "Export only · Software".into(),
+                                Some(Err(error)) => format!("Unavailable · {error}"),
+                                None => "Checking FFmpeg…".into(),
+                            };
+                            let row = div().child(preset.label()).child(
+                                div()
+                                    .text_sm()
+                                    .text_color(palette.muted)
+                                    .child(format!("{} · {description}", preset.details())),
+                            );
+                            button(
+                                ("export-preset", index),
+                                row,
+                                !self.working
+                                    && (self.stream_copy || matches!(capability, Some(Ok(_)))),
+                                self.preset == preset,
+                                cx,
+                                move |panel, cx| {
+                                    panel.preset = preset;
+                                    cx.notify();
+                                },
+                            )
+                        })),
+                )
+            })
+            .when(self.destination == Destination::Gif, |panel| {
+                let status = self
+                    .capabilities
+                    .as_ref()
+                    .map(|caps| animation::gif_available(caps));
+                panel.child(div().text_color(palette.muted).child(match status {
+                    Some(Ok(())) => "Export only · Software".into(),
+                    Some(Err(error)) => format!("Unavailable · {error}"),
+                    None => "Checking FFmpeg…".into(),
+                }))
+            })
             .when_some(self.notice.clone(), |window, notice| window.child(notice))
             .when_some(self.progress, |panel, progress| {
                 panel.child(

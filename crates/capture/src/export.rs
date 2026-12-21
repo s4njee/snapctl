@@ -1,4 +1,6 @@
 //! Destination presets and runtime capability discovery for offline exports.
+pub mod animation;
+
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     collections::HashSet,
@@ -147,6 +149,7 @@ pub struct Capabilities {
     ffmpeg: PathBuf,
     encoders: HashSet<String>,
     muxers: HashSet<String>,
+    filters: HashSet<String>,
     pixel_formats: std::collections::HashMap<&'static str, HashSet<String>>,
 }
 
@@ -158,6 +161,12 @@ impl Capabilities {
         })?;
         let muxers = feature_names(&ffmpeg, "-muxers", |flags| {
             matches!(flags, "E" | "DE" | ".E")
+        })?;
+        let filters = feature_names(&ffmpeg, "-filters", |flags| {
+            (2..=3).contains(&flags.len())
+                && flags
+                    .bytes()
+                    .all(|flag| matches!(flag, b'T' | b'S' | b'C' | b'.'))
         })?;
         let mut pixel_formats = std::collections::HashMap::new();
         for name in Preset::ALL
@@ -185,6 +194,7 @@ impl Capabilities {
             ffmpeg,
             encoders,
             muxers,
+            filters,
             pixel_formats,
         })
     }

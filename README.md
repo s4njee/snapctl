@@ -67,7 +67,7 @@ scripts/linux-window-probe.sh copied.mkv --copy --seconds 4
 
 Open **Recording Settings** from the bar or the macOS menu to select a Core Audio microphone and choose hardware H.264 or HEVC. Choose Off, Mic, System or Both on the bar. Both saves microphone and system sound as separate AAC tracks. Use **Export Recording** from the menu bar or Linux tray. The presets show the codec, audio format, and container, and explain missing FFmpeg capabilities. The default is H.264 and AAC in MP4. Other presets include HEVC, VP9, AV1, ProRes, and FFV1. Install FFmpeg and FFprobe for offline export.
 
-The export window can trim in seconds, crop in source pixels, resize to a proportional width, set frame rate and quality, or omit audio. **Copy streams** remuxes matching codecs without re-encoding when there are no cuts or video effects. Export progress and Cancel are available while encoding. Retry uses the previous output destination when it is still available.
+The export window can trim in seconds, crop in source pixels, resize to a proportional width, set frame rate and quality, or omit audio. **Copy streams** remuxes matching codecs without re-encoding when there are no cuts or video effects. Export progress and Cancel are available while encoding. Retry uses the previous output destination when it is still available. Choose **Animated GIF** for a silent loop. The window previews dimensions, frame rate, play count, approximate size, and dithering.
 
 ```sh
 cargo run --locked -p snapctl-capture --example probe -- window.mov

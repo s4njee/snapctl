@@ -199,3 +199,59 @@ fn cut_crop_resize_mute_and_copy_preserve_the_master() -> Result<()> {
     assert_eq!(std::fs::read(&source)?, master);
     Ok(())
 }
+
+#[test]
+#[ignore = "requires FFmpeg and FFprobe with GIF palette filters"]
+fn gif_decodes_twenty_distinct_frames_and_writes_repeats() -> Result<()> {
+    use export::animation::{Dither, Gif, Repeat, render_gif};
+    let directory = tempfile::tempdir()?;
+    let source = directory.path().join("source.mkv");
+    let gif = directory.path().join("animation.gif");
+    fixture(&source)?;
+    render_gif(
+        &source,
+        &gif,
+        Edits {
+            end: Some(2.0),
+            width: Some(320),
+            fps: Some(10),
+            ..Default::default()
+        },
+        Gif {
+            dither: Dither::Bayer,
+            repeat: Repeat::Additional(2),
+        },
+        &Capabilities::discover()?,
+        &Control::default(),
+    )?;
+    let media = export::inspect(&gif)?;
+    assert_eq!((media.width, media.height), (320, 180));
+    assert!((media.duration - 2.0).abs() <= 0.01, "{}", media.duration);
+    let out = Command::new("ffmpeg")
+        .args(["-v", "error", "-ignore_loop", "1", "-i"])
+        .arg(&gif)
+        .args(["-map", "0:v:0", "-f", "framehash", "-"])
+        .output()?;
+    ensure!(out.status.success(), "Decode the GIF sequence");
+    let decoded = String::from_utf8(out.stdout)?;
+    let frames: Vec<_> = decoded
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .filter_map(|line| line.rsplit(',').next())
+        .collect();
+    assert_eq!(frames.len(), 20);
+    assert_eq!(
+        frames
+            .iter()
+            .collect::<std::collections::HashSet<_>>()
+            .len(),
+        20
+    );
+    let bytes = std::fs::read(&gif)?;
+    assert!(
+        bytes
+            .windows(16)
+            .any(|bytes| bytes == b"NETSCAPE2.0\x03\x01\x02\x00\x00")
+    );
+    Ok(())
+}
