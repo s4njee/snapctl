@@ -255,3 +255,77 @@ fn gif_decodes_twenty_distinct_frames_and_writes_repeats() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+#[ignore = "requires FFmpeg and FFprobe with libaom and the AVIF muxer"]
+fn avif_sequence_has_twenty_decodable_frames_and_a_multi_frame_preview() -> Result<()> {
+    use export::animation::{Avif, Repeat, preview_avif, render_avif};
+    let directory = tempfile::tempdir()?;
+    let source = directory.path().join("source.mkv");
+    let output = directory.path().join("animation.avif");
+    fixture(&source)?;
+    let caps = Capabilities::discover()?;
+    let edits = Edits {
+        end: Some(2.0),
+        width: Some(320),
+        fps: Some(10),
+        ..Default::default()
+    };
+    let options = Avif {
+        quality: 75,
+        speed: 8,
+        repeat: Repeat::Additional(2),
+    };
+    render_avif(&source, &output, edits, options, &caps, &Control::default())?;
+    let decoded = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-count_frames",
+            "-show_entries",
+            "stream=codec_type,width,height,nb_read_frames:format=duration",
+            "-of",
+            "compact",
+        ])
+        .arg(&output)
+        .output()?;
+    ensure!(decoded.status.success(), "Decode the AVIF sequence");
+    let details = String::from_utf8(decoded.stdout)?;
+    assert!(
+        details.contains("codec_type=video|width=320|height=180|nb_read_frames=20"),
+        "{details}"
+    );
+    assert!(details.contains("duration=2.000000"), "{details}");
+    assert!(!details.contains("codec_type=audio"));
+    let preview = preview_avif(&source, edits, options, &caps)?;
+    assert_eq!(preview.frames.len(), 8);
+    assert_eq!(preview.fps, 10);
+    assert!(
+        preview
+            .frames
+            .iter()
+            .all(|frame| frame.starts_with(b"\x89PNG\r\n\x1a\n"))
+    );
+    assert_ne!(preview.frames[0], preview.frames[7]);
+
+    if let Ok(independent) = Command::new("avifdec").arg("--info").arg(&output).output() {
+        ensure!(independent.status.success(), "Decode with libavif");
+        let info = String::from_utf8(independent.stdout)?;
+        assert!(
+            info.contains("2.00 seconds") && info.contains("20 frames"),
+            "{info}"
+        );
+        assert!(
+            info.lines()
+                .any(|line| line.contains("Repeat Count") && line.ends_with(": 2")),
+            "{info}"
+        );
+        assert_eq!(
+            info.lines()
+                .filter(|line| line.contains("[duration 0.10"))
+                .count(),
+            20
+        );
+    }
+    Ok(())
+}

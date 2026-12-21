@@ -182,9 +182,7 @@ pub fn render_gif(
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let stage = tempfile::Builder::new()
-        .prefix(".snapctl-animation-")
-        .tempdir_in(parent)?;
+    let stage = super::private_stage(Some(parent))?;
     let palette = stage.path().join("palette.png");
     let output = stage.path().join("animation.gif");
     let filters = filters(edits, size);
@@ -215,4 +213,191 @@ pub fn render_gif(
     ]).arg(&output);
     run(&mut encode, control, stage.path())?;
     publish(&output, destination, control)
+}
+
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+pub struct Avif {
+    pub quality: u8,
+    pub speed: u8,
+    pub repeat: Repeat,
+}
+
+impl Default for Avif {
+    fn default() -> Self {
+        Self {
+            quality: 75,
+            speed: 6,
+            repeat: Repeat::Forever,
+        }
+    }
+}
+
+pub fn avif_available(caps: &Capabilities) -> Result<()> {
+    avif_encoder(caps).map(|_| ())
+}
+
+fn avif_encoder(caps: &Capabilities) -> Result<&'static str> {
+    ensure!(caps.muxers.contains("avif"), "FFmpeg needs the AVIF muxer");
+    ["libaom-av1", "libsvtav1"]
+        .into_iter()
+        .find(|name| {
+            caps.pixel_formats
+                .get(name)
+                .is_some_and(|formats| formats.contains("yuv420p"))
+        })
+        .ok_or_else(|| {
+            anyhow::anyhow!("FFmpeg needs a libaom or SVT-AV1 encoder for animated AVIF")
+        })
+}
+
+pub fn render_avif(
+    source: &Path,
+    destination: &Path,
+    edits: Edits,
+    avif: Avif,
+    caps: &Capabilities,
+    control: &Control,
+) -> Result<()> {
+    control.check()?;
+    let encoder = avif_encoder(caps)?;
+    ensure!(
+        avif.quality <= 100 && avif.speed <= 8,
+        "Use quality 0–100 and speed 0–8"
+    );
+    ensure!(
+        destination
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("avif")),
+        "Use the .avif extension for an animated AVIF"
+    );
+    ensure!(!destination.try_exists()?, "Destination already exists");
+    let media = inspect(source)?;
+    ensure!(
+        !matches!(
+            media.video.color_transfer.as_deref(),
+            Some("smpte2084" | "arib-std-b67")
+        ),
+        "HDR export requires a verified tone-mapping path"
+    );
+    let size = size(edits, &media)?;
+    ensure!(
+        encoder != "libsvtav1" || (size.width >= 64 && size.height >= 64),
+        "This AV1 encoder requires dimensions of at least 64 × 64 pixels"
+    );
+    ensure!(
+        size.seconds * f64::from(size.fps) >= 2.,
+        "Select at least two frames for an animated AVIF"
+    );
+    let parent = destination
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let stage = super::private_stage(Some(parent))?;
+    let output = stage.path().join("animation.avif");
+    let mut encode = command(caps);
+    let plays = match avif.repeat {
+        Repeat::Forever => 0,
+        Repeat::Once => 1,
+        Repeat::Additional(count) => u32::from(count) + 1,
+    };
+    let crf = 63 - u32::from(avif.quality) * 63 / 100;
+    input(&mut encode, source, edits, size);
+    encode.args([
+        "-map",
+        "0:V:0",
+        "-an",
+        "-vf",
+        &filters(edits, size),
+        "-c:v",
+        encoder,
+        "-pix_fmt",
+        "yuv420p",
+        "-crf",
+        &crf.to_string(),
+        "-b:v",
+        "0",
+        "-loop",
+        &plays.to_string(),
+    ]);
+    if encoder == "libaom-av1" {
+        encode.args(["-cpu-used", &avif.speed.to_string(), "-row-mt", "1"]);
+    } else {
+        encode.args(["-preset", &avif.speed.to_string()]);
+    }
+    super::tag_sdr(&mut encode, &media.video, true);
+    run(
+        encode.args(["-f", "avif"]).arg(&output),
+        control,
+        stage.path(),
+    )?;
+    publish(&output, destination, control)
+}
+
+pub struct Preview {
+    pub frames: Vec<Vec<u8>>,
+    pub fps: u32,
+}
+
+/// Encode a short sample at the requested settings and decode its sequence track.
+pub fn preview_avif(
+    source: &Path,
+    mut edits: Edits,
+    avif: Avif,
+    caps: &Capabilities,
+) -> Result<Preview> {
+    let media = inspect(source)?;
+    let settings = size(edits, &media)?;
+    edits.end = Some(edits.start + settings.seconds.min(8. / f64::from(settings.fps)));
+    let stage = super::private_stage(None)?;
+    let sample = stage.path().join("preview.avif");
+    render_avif(source, &sample, edits, avif, caps, &Control::default())?;
+    let probe = super::invoke(
+        Command::new(super::executable("ffprobe"))
+            .args([
+                "-v",
+                "error",
+                "-select_streams",
+                "v",
+                "-count_frames",
+                "-show_entries",
+                "stream=index,nb_read_frames",
+                "-of",
+                "csv=p=0",
+            ])
+            .arg(&sample),
+    )?;
+    let (track, frames) = String::from_utf8_lossy(&probe.stdout)
+        .lines()
+        .filter_map(|line| {
+            let (index, count) = line.split_once(',')?;
+            Some((index.parse::<u32>().ok()?, count.parse::<u32>().ok()?))
+        })
+        .max_by_key(|(_, count)| *count)
+        .unwrap_or_default();
+    ensure!(
+        frames >= 2,
+        "The encoded AVIF has no decodable animation track"
+    );
+    super::invoke(
+        Command::new(&caps.ffmpeg)
+            .args(["-nostdin", "-v", "error", "-i"])
+            .arg(&sample)
+            .args([
+                "-map",
+                &format!("0:{track}"),
+                "-frames:v",
+                "8",
+                "-f",
+                "image2",
+            ])
+            .arg(stage.path().join("frame-%02d.png")),
+    )?;
+    let frames = (1..=frames.min(8))
+        .map(|index| std::fs::read(stage.path().join(format!("frame-{index:02}.png"))))
+        .collect::<std::io::Result<Vec<_>>>()?;
+    Ok(Preview {
+        frames,
+        fps: settings.fps,
+    })
 }

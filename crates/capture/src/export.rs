@@ -609,9 +609,7 @@ pub fn render(
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let stage = tempfile::Builder::new()
-        .prefix(".snapctl-export-")
-        .tempdir_in(parent)?;
+    let stage = private_stage(Some(parent))?;
     let output = stage.path().join("export").with_extension(format.extension);
     let mut ffmpeg = Command::new(&capabilities.ffmpeg);
     ffmpeg.args([
@@ -724,18 +722,7 @@ fn encoding(
     if !filters.is_empty() {
         ffmpeg.args(["-vf", &filters.join(",")]);
     }
-    for (flag, value) in [
-        ("-colorspace", &input.color_space),
-        ("-color_trc", &input.color_transfer),
-        ("-color_primaries", &input.color_primaries),
-    ] {
-        let value = value
-            .as_deref()
-            .filter(|value| !matches!(*value, "unknown" | "reserved" | "unspecified"));
-        if let Some(value) = value.or((preset != Preset::Lossless).then_some("bt709")) {
-            ffmpeg.args([flag, value]);
-        }
-    }
+    tag_sdr(ffmpeg, input, preset != Preset::Lossless);
     let quality = edits.quality;
     let crf = quality.crf(match video {
         "libx264" => 22,
@@ -767,6 +754,35 @@ fn encoding(
         }
     }
     Ok(())
+}
+
+fn tag_sdr(ffmpeg: &mut Command, input: &Stream, default_tags: bool) {
+    for (flag, value) in [
+        ("-colorspace", &input.color_space),
+        ("-color_trc", &input.color_transfer),
+        ("-color_primaries", &input.color_primaries),
+    ] {
+        let value = value
+            .as_deref()
+            .filter(|value| !matches!(*value, "unknown" | "reserved" | "unspecified"));
+        if let Some(value) = value.or(default_tags.then_some("bt709")) {
+            ffmpeg.args([flag, value]);
+        }
+    }
+}
+
+fn private_stage(parent: Option<&Path>) -> Result<tempfile::TempDir> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".snapctl-export-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    Ok(match parent {
+        Some(parent) => builder.tempdir_in(parent)?,
+        None => builder.tempdir()?,
+    })
 }
 
 #[cfg(test)]

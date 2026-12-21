@@ -1,12 +1,12 @@
 use crate::theme::{self, Palette};
 use anyhow::{Context as _, Result};
 use gpui::{
-    App, Bounds, Context, Div, FocusHandle, KeyDownEvent, Render, Role, Stateful, Window,
-    WindowBounds, WindowOptions, div, prelude::*, px, size,
+    App, Bounds, Context, Div, FocusHandle, Image, ImageFormat, KeyDownEvent, Render, Role,
+    Stateful, Window, WindowBounds, WindowOptions, div, img, prelude::*, px, size,
 };
 use snapctl_capture::export::{
     self, Capabilities, Control, Crop, Edits, Media, Preset, Quality,
-    animation::{self, Dither, Gif, Repeat},
+    animation::{self, Avif, Dither, Gif, Repeat},
 };
 use std::{
     path::{Path, PathBuf},
@@ -19,6 +19,19 @@ enum Destination {
     #[default]
     Video,
     Gif,
+    Avif,
+}
+
+enum Output {
+    Video(Preset),
+    Gif(Gif),
+    Avif(Avif),
+}
+
+struct Preview {
+    frames: Vec<Arc<Image>>,
+    fps: u32,
+    index: usize,
 }
 
 struct Panel {
@@ -27,9 +40,11 @@ struct Panel {
     capabilities: Option<Arc<Capabilities>>,
     media: Option<Media>,
     preset: Preset,
-    fields: [String; 6],
+    fields: [String; 8],
     destination: Destination,
     dither: Dither,
+    preview: Option<Preview>,
+    previewing: bool,
     selected_field: Option<usize>,
     quality: Quality,
     remove_audio: bool,
@@ -109,6 +124,8 @@ pub fn open(source: PathBuf, cx: &mut App) {
                     fields: Default::default(),
                     destination: Destination::Video,
                     dither: Dither::default(),
+                    preview: None,
+                    previewing: false,
                     selected_field: None,
                     quality: Quality::Standard,
                     remove_audio: false,
@@ -129,7 +146,7 @@ pub fn open(source: PathBuf, cx: &mut App) {
 
 impl Panel {
     fn edits(&self) -> Result<Edits> {
-        let [start, end, crop, width, fps, _] = &self.fields;
+        let [start, end, crop, width, fps, ..] = &self.fields;
         let crop = if crop.is_empty() {
             None
         } else {
@@ -190,11 +207,11 @@ impl Panel {
         let kind = self.destination;
         let job = self.edits().and_then(|edits| {
             let duration = edits.duration(media)?;
-            let gif = match kind {
+            let output = match kind {
                 Destination::Gif => {
                     animation::gif_available(&capabilities)?;
                     animation::size(edits, media)?;
-                    Some(Gif {
+                    Output::Gif(Gif {
                         dither: self.dither,
                         repeat: self.repeat()?,
                     })
@@ -205,12 +222,17 @@ impl Panel {
                     } else {
                         capabilities.encoder(preset)?;
                     }
-                    None
+                    Output::Video(preset)
+                }
+                Destination::Avif => {
+                    animation::avif_available(&capabilities)?;
+                    animation::size(edits, media)?;
+                    Output::Avif(self.avif()?)
                 }
             };
-            Ok((edits, duration, gif))
+            Ok((edits, duration, output))
         });
-        let (edits, duration, gif) = match job {
+        let (edits, duration, output) = match job {
             Ok(job) => job,
             Err(error) => {
                 self.notice = Some(error.to_string());
@@ -232,6 +254,7 @@ impl Panel {
             let extension = match kind {
                 Destination::Video => preset.extension(),
                 Destination::Gif => "gif",
+                Destination::Avif => "avif",
             };
             let suggestion = format!("{stem}-export.{extension}");
             cx.prompt_for_new_path(parent, Some(&suggestion))
@@ -256,24 +279,31 @@ impl Panel {
                 let progress = control.clone();
                 let source = source.clone();
                 let worker = cx.background_executor().spawn(async move {
-                    if let Some(gif) = gif {
-                        animation::render_gif(
-                            &source,
-                            &destination,
-                            edits,
-                            gif,
-                            &capabilities,
-                            &control,
-                        )?;
-                    } else {
-                        export::render(
+                    match output {
+                        Output::Video(preset) => export::render(
                             &source,
                             &destination,
                             preset,
                             edits,
                             &capabilities,
                             &control,
-                        )?;
+                        )?,
+                        Output::Gif(gif) => animation::render_gif(
+                            &source,
+                            &destination,
+                            edits,
+                            gif,
+                            &capabilities,
+                            &control,
+                        )?,
+                        Output::Avif(avif) => animation::render_avif(
+                            &source,
+                            &destination,
+                            edits,
+                            avif,
+                            &capabilities,
+                            &control,
+                        )?,
                     }
                     Ok::<_, anyhow::Error>(Some(destination))
                 });
@@ -327,8 +357,65 @@ impl Panel {
         cx.notify();
     }
 
+    fn avif(&self) -> Result<Avif> {
+        let options = Avif {
+            quality: field_value(&self.fields[6], "AVIF quality")?.unwrap_or(75),
+            speed: field_value(&self.fields[7], "AVIF speed")?.unwrap_or(6),
+            repeat: self.repeat()?,
+        };
+        anyhow::ensure!(
+            options.quality <= 100 && options.speed <= 8,
+            "Use quality 0–100 and speed 0–8"
+        );
+        Ok(options)
+    }
+
+    fn preview_avif(&mut self, cx: &mut Context<Self>) {
+        let Some(capabilities) = self.capabilities.clone() else {
+            return;
+        };
+        let (edits, settings) = match self.edits().and_then(|edits| Ok((edits, self.avif()?))) {
+            Ok(pair) => pair,
+            Err(error) => {
+                self.notice = Some(error.to_string());
+                cx.notify();
+                return;
+            }
+        };
+        self.previewing = true;
+        self.preview = None;
+        self.notice = None;
+        let source = self.source.clone();
+        let worker = cx
+            .background_executor()
+            .spawn(async move { animation::preview_avif(&source, edits, settings, &capabilities) });
+        cx.spawn(async move |panel, cx| {
+            let result = worker.await;
+            let _ = panel.update(cx, |panel, cx| {
+                panel.previewing = false;
+                match result {
+                    Ok(preview) => {
+                        panel.preview = Some(Preview {
+                            frames: preview
+                                .frames
+                                .into_iter()
+                                .map(|frame| Arc::new(Image::from_bytes(ImageFormat::Png, frame)))
+                                .collect(),
+                            fps: preview.fps,
+                            index: 0,
+                        })
+                    }
+                    Err(error) => panel.notice = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn field_key(&mut self, index: usize, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        if self.working {
+        if self.working || self.previewing {
             return;
         }
         let key = &event.keystroke;
@@ -375,6 +462,7 @@ impl Panel {
                 self.selected_field = None;
             }
         }
+        self.preview = None;
         cx.stop_propagation();
         cx.notify();
     }
@@ -415,7 +503,7 @@ impl Panel {
                     .rounded_md()
                     .px_2()
                     .py_1()
-                    .when(!self.working, |field| {
+                    .when(!self.working && !self.previewing, |field| {
                         field
                             .focusable()
                             .tab_stop(true)
@@ -447,9 +535,11 @@ impl Panel {
             .media
             .as_ref()
             .map_or_else(|| "End".into(), |media| format!("{:.3}", media.duration));
+        let animated = self.destination != Destination::Video;
         let gif = self.destination == Destination::Gif;
-        let width_hint = if gif { "Up to 480" } else { "Source" };
-        let fps_hint = if gif { "10" } else { "Source" };
+        let avif = self.destination == Destination::Avif;
+        let width_hint = if animated { "Up to 480" } else { "Source" };
+        let fps_hint = if animated { "10" } else { "Source" };
         let info = self
             .media
             .as_ref()
@@ -459,34 +549,28 @@ impl Panel {
             .flex_col()
             .gap_2()
             .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .flex_wrap()
-                    .child(button(
-                        "mode-video",
-                        div().child("Video"),
-                        !self.working,
-                        !gif,
-                        cx,
-                        |panel, cx| {
-                            panel.destination = Destination::Video;
-                            panel.last_destination = None;
-                            cx.notify();
-                        },
-                    ))
-                    .child(button(
-                        "mode-gif",
-                        div().child("Animated GIF"),
-                        !self.working,
-                        gif,
-                        cx,
-                        |panel, cx| {
-                            panel.destination = Destination::Gif;
-                            panel.last_destination = None;
-                            cx.notify();
-                        },
-                    )),
+                div().flex().gap_2().flex_wrap().children(
+                    [
+                        (Destination::Video, "Video"),
+                        (Destination::Gif, "Animated GIF"),
+                        (Destination::Avif, "Animated AVIF"),
+                    ]
+                    .map(|(destination, label)| {
+                        button(
+                            label,
+                            div().child(label),
+                            !self.working && !self.previewing,
+                            self.destination == destination,
+                            cx,
+                            move |panel, cx| {
+                                panel.destination = destination;
+                                panel.last_destination = None;
+                                panel.preview = None;
+                                cx.notify();
+                            },
+                        )
+                    }),
+                ),
             )
             .child(
                 div()
@@ -498,11 +582,12 @@ impl Panel {
                     .child(self.field(2, "Crop x,y,w,h", "Whole frame".into(), 132., cx))
                     .child(self.field(3, "Width", width_hint.into(), 80., cx))
                     .child(self.field(4, "FPS", fps_hint.into(), 64., cx))
-                    .when(gif, |row| {
+                    .when(animated, |row| {
                         row.child(self.field(5, "Plays", "Forever".into(), 75., cx))
                     }),
             )
-            .when(!gif, |panel| panel.child(self.video_controls(cx)))
+            .when(!animated, |panel| panel.child(self.video_controls(cx)))
+            .when(avif, |panel| panel.child(self.avif_controls(cx)))
             .when(gif, |panel| {
                 panel
                     .child(
@@ -551,6 +636,44 @@ impl Panel {
                                 },
                             )),
                     )
+            })
+    }
+
+    fn avif_controls(&self, cx: &Context<Self>) -> Div {
+        let palette = Palette::current(cx);
+        let available = self
+            .capabilities
+            .as_ref()
+            .map(|caps| animation::avif_available(caps));
+        div().flex().flex_col().gap_2()
+            .child(div().flex().gap_2().items_end().flex_wrap()
+                .child(self.field(6, "Quality (0–100)", "75".into(), 120., cx))
+                .child(self.field(7, "Speed (0–8)", "6".into(), 110., cx))
+                .child(button("preview-avif", div().child(if self.previewing { "Decoding preview…" } else { "Preview frames" }),
+                    !self.working && !self.previewing && matches!(available, Some(Ok(()))), false, cx, Panel::preview_avif)))
+            .child(div().text_sm().text_color(palette.muted).child(
+                match available {
+                    Some(Err(error)) => format!("Unavailable · {error}"),
+                    Some(Ok(())) => "Export only · Software · No audio. Some viewers display only the first frame.".into(),
+                    None => "Checking FFmpeg…".into(),
+                }))
+            .when_some(self.preview.as_ref(), |view, preview| {
+                view.child(img(preview.frames[preview.index].clone())
+                    .max_h(px(180.)).max_w_full().object_fit(gpui::ObjectFit::Contain))
+                    .child(div().flex().items_center().gap_2()
+                        .child(button("previous-frame", div().child("Previous"), preview.index > 0, false, cx, |panel, cx| {
+                            if let Some(preview) = panel.preview.as_mut() {
+                                preview.index = preview.index.saturating_sub(1);
+                                cx.notify();
+                            }
+                        }))
+                        .child(format!("Frame {} of {} · {} fps", preview.index + 1, preview.frames.len(), preview.fps))
+                        .child(button("next-frame", div().child("Next"), preview.index + 1 < preview.frames.len(), false, cx, |panel, cx| {
+                            if let Some(preview) = panel.preview.as_mut() {
+                                preview.index = (preview.index + 1).min(preview.frames.len() - 1);
+                                cx.notify();
+                            }
+                        })))
             })
     }
 
@@ -644,6 +767,7 @@ impl Render for Panel {
             .to_string_lossy()
             .into_owned();
         let enabled = !self.working
+            && !self.previewing
             && self.media.is_some()
             && self
                 .capabilities
@@ -651,6 +775,7 @@ impl Render for Panel {
                 .is_some_and(|caps| match self.destination {
                     Destination::Video => self.stream_copy || caps.encoder(self.preset).is_ok(),
                     Destination::Gif => animation::gif_available(caps).is_ok(),
+                    Destination::Avif => animation::avif_available(caps).is_ok(),
                 });
         div()
             .track_focus(&self.focus)
