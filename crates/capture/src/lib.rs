@@ -12,6 +12,8 @@ pub mod audio;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
+mod privacy;
+#[cfg(target_os = "linux")]
 pub mod recording;
 #[cfg(target_os = "linux")]
 pub mod recovery;

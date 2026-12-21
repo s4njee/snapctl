@@ -25,6 +25,7 @@ pub struct RegionSelector {
     image: Arc<Image>,
     frame: FrameSize,
     remembered: Option<Region>,
+    privacy: bool,
     selection: Option<Region>,
     drag: Option<Drag>,
     zoom_center: Option<(f32, f32)>,
@@ -44,7 +45,11 @@ pub fn open(prompt: RegionPrompt, cx: &mut App) -> anyhow::Result<WindowHandle<R
             ..Default::default()
         },
         |window, cx| {
-            window.set_window_title("Snapctl Select Region");
+            window.set_window_title(if prompt.privacy {
+                "Snapctl Privacy Mask"
+            } else {
+                "Snapctl Select Region"
+            });
             cx.new(|cx| {
                 let focus = cx.focus_handle();
                 window.focus(&focus, cx);
@@ -52,6 +57,7 @@ pub fn open(prompt: RegionPrompt, cx: &mut App) -> anyhow::Result<WindowHandle<R
                     image: Arc::new(Image::from_bytes(ImageFormat::Png, prompt.png)),
                     frame: prompt.frame,
                     remembered: prompt.previous,
+                    privacy: prompt.privacy,
                     selection: None,
                     drag: None,
                     zoom_center: None,
@@ -251,6 +257,7 @@ impl Render for RegionSelector {
                         .left(left)
                         .w(right - left)
                         .h(bottom - top)
+                        .when(self.privacy, |selection| selection.bg(rgb(0x000000)))
                         .border_1()
                         .border_color(rgb(0xffffff)),
                 );
@@ -351,7 +358,11 @@ impl Render for RegionSelector {
                             }))
                             .child(button(
                                 "confirm",
-                                "Use region",
+                                if self.privacy {
+                                    "Apply mask"
+                                } else {
+                                    "Use region"
+                                },
                                 self.selection.is_some(),
                                 cx,
                                 |this, window, cx| this.finish(true, window, cx),

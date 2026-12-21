@@ -18,6 +18,7 @@ ashpd = { version = "0.13", default-features = false, features = ["async-io", "s
 async-io = "2"
 blocking = "1"
 gst = { package = "gstreamer", version = "0.25" }
+gst-video = { package = "gstreamer-video", version = "0.25" }
 futures-lite = "2"
 snapctl-core = { path = "../core" }
 x11rb = { version = "0.13", features = ["randr"] }

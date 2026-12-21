@@ -15,6 +15,7 @@ pub struct RegionPrompt {
     pub png: Vec<u8>,
     pub frame: FrameSize,
     pub previous: Option<Region>,
+    pub privacy: bool,
     pub reply: mpsc::Sender<Region>,
 }
 
@@ -28,6 +29,7 @@ pub(crate) fn ask(
     preview: &Path,
     prompt: async_channel::Sender<RegionPrompt>,
     previous: Option<ApprovedRegion>,
+    privacy: bool,
     stopped: &AtomicBool,
     control: Option<&SessionControl>,
 ) -> Result<ApprovedRegion> {
@@ -42,6 +44,7 @@ pub(crate) fn ask(
             png,
             frame,
             previous,
+            privacy,
             reply,
         })
         .map_err(|_| CaptureCancelled)?;
@@ -117,6 +120,7 @@ mod tests {
                         frame: previous_size,
                         rect,
                     }),
+                    false,
                     &AtomicBool::new(false),
                     None,
                 )

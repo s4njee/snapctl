@@ -716,40 +716,46 @@ impl CaptureBar {
             #[cfg(target_os = "linux")]
             let include_cursor = self.choices.include_cursor;
             #[cfg(target_os = "linux")]
-            let region_selector = if req.source == Source::Region {
+            let region_selector = if req.source == Source::Region
+                || (req.seconds.is_some()
+                    && cx
+                        .global::<crate::recording_options::Settings>()
+                        .0
+                        .privacy_mask)
+            {
                 let (send, receive) = async_channel::bounded(1);
                 let session = control.clone();
                 cx.spawn(async move |bar, cx| {
-                    let Ok(prompt) = receive.recv().await else {
-                        return;
-                    };
-                    let window = match cx.update(|app| crate::region_selector::open(prompt, app)) {
-                        Ok(window) => window,
-                        Err(error) => {
-                            eprintln!("Open region selector. {error:#}");
-                            return;
-                        }
-                    };
-                    loop {
-                        cx.background_executor()
-                            .timer(std::time::Duration::from_millis(100))
-                            .await;
-                        let active = bar
-                            .update(cx, |view, _| {
-                                view.control
-                                    .as_ref()
-                                    .is_some_and(|current| current.same_session(&session))
-                            })
-                            .unwrap_or(false);
-                        let exists = window
-                            .update(cx, |_, window, _| {
-                                if !active {
-                                    window.remove_window();
+                    while let Ok(prompt) = receive.recv().await {
+                        let window =
+                            match cx.update(|app| crate::region_selector::open(prompt, app)) {
+                                Ok(window) => window,
+                                Err(error) => {
+                                    eprintln!("Open region selector. {error:#}");
+                                    return;
                                 }
-                            })
-                            .is_ok();
-                        if !active || !exists {
-                            break;
+                            };
+                        loop {
+                            cx.background_executor()
+                                .timer(std::time::Duration::from_millis(100))
+                                .await;
+                            let active = bar
+                                .update(cx, |view, _| {
+                                    view.control
+                                        .as_ref()
+                                        .is_some_and(|current| current.same_session(&session))
+                                })
+                                .unwrap_or(false);
+                            let exists = window
+                                .update(cx, |_, window, _| {
+                                    if !active {
+                                        window.remove_window();
+                                    }
+                                })
+                                .is_ok();
+                            if !active || !exists {
+                                break;
+                            }
                         }
                     }
                 })
@@ -1128,7 +1134,10 @@ impl CaptureBar {
             .as_ref()
             .map_or(disabled, |session| match control {
                 Start => session.status().phase == Phase::Finalizing,
-                Pause => !matches!(session.status().phase, Phase::Recording | Phase::Paused),
+                Pause => {
+                    session.status().privacy_locked
+                        || !matches!(session.status().phase, Phase::Recording | Phase::Paused)
+                }
                 Mute | Input => false,
                 UseSoftware => session.status().phase != Phase::ConfirmingSoftware,
                 _ => disabled,
@@ -1279,6 +1288,13 @@ impl Render for CaptureBar {
                     "Capturing screenshot…".into(),
                     icons::CAMERA,
                     palette.accent,
+                    false,
+                ),
+                Phase::Paused if status.privacy_locked => (
+                    "Privacy mask needs a new source size. Stop to save the masked recording."
+                        .into(),
+                    icons::PAUSED,
+                    palette.warning,
                     false,
                 ),
                 Phase::Recording | Phase::Paused if status.microphone_unavailable => (

@@ -336,6 +336,25 @@ impl Render for Options {
                 cx,
                 |settings| settings.allow_software_fallback = !settings.allow_software_fallback,
             ))
+            .child(button(
+                "privacy-mask".to_owned(),
+                if settings.privacy_mask {
+                    "Privacy mask · Select before recording"
+                } else {
+                    "Privacy mask · Off"
+                }
+                .to_owned(),
+                settings.privacy_mask,
+                cx,
+                |settings| settings.privacy_mask = !settings.privacy_mask,
+            ))
+            .when(settings.privacy_mask, |panel| {
+                panel.child(
+                    div()
+                        .text_color(palette.muted)
+                        .child("Masking processes frames in system memory before encoding."),
+                )
+            })
             .child(div().mt_2().child("Codec"))
             .child(row().children(Codec::ALL.map(|codec| {
                 let label = codec.label();

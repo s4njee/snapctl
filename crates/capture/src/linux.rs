@@ -187,44 +187,30 @@ fn x11_capture(
             }
         });
         let result = (|| {
-            let crop = if let Some(selector) = options.region_selector.take() {
-                let preview = path.with_file_name("region-preview.png");
-                run(
-                    Request {
-                        source: Source::Display,
-                        seconds: None,
-                        audio: Audio::Off,
-                        force_copy: false,
-                    },
-                    &preview,
-                    VideoInput {
-                        source: &source,
-                        crop: None,
-                        recording: None,
-                    },
-                    &revoked,
-                    &Inputs::default(),
-                    None,
-                )
-                .context("Read the X11 region preview")?;
-                let prior = options
-                    .previous
-                    .as_ref()
-                    .and_then(|previous| previous.region);
-                let selected = region_picker::ask(&preview, selector, prior, &revoked, control);
-                std::fs::remove_file(preview)?;
-                Some(selected?)
-            } else {
-                None
-            };
+            let areas = pick_areas(
+                request,
+                &source,
+                path,
+                AreaPicker {
+                    prompt: options.region_selector.take(),
+                    prior: options
+                        .previous
+                        .as_ref()
+                        .and_then(|previous| previous.region),
+                    privacy: options.recording.privacy_mask,
+                },
+                &revoked,
+                control,
+            )?;
+            let crop = areas.crop;
             let recording = request
                 .seconds
                 .map(|_| {
                     if let Some(control) = control {
                         control.set_phase(Phase::CheckingEncoder);
                     }
-                    let size = match crop {
-                        Some(crop) => crop.frame,
+                    let size = match crop.or(areas.mask) {
+                        Some(area) => area.frame,
                         None => source_size(&source, &revoked, control)?,
                     };
                     RecordingPlan::prepare(
@@ -243,6 +229,7 @@ fn x11_capture(
                 VideoInput {
                     source: &source,
                     crop,
+                    mask: areas.mask,
                     recording: recording.as_ref(),
                 },
                 &revoked,
@@ -394,7 +381,6 @@ async fn portal_capture(
                 let control = control.clone();
                 let probe_control = control.clone();
                 let probe_revoked = worker_revoked.clone();
-                let preview_path = path.with_file_name("region-preview.png");
                 let prior_region = previous.as_ref().and_then(|previous| previous.region);
                 let probe = if region_selector.is_some() || request.seconds.is_some() {
                     Some(
@@ -407,49 +393,35 @@ async fn portal_capture(
                 };
                 let prompt = region_selector.take();
                 let recording = recording.clone();
-                let (crop, plan) = blocking::unblock(move || {
-                    let mut crop = None;
+                let preview = path.to_owned();
+                let (areas, plan) = blocking::unblock(move || {
+                    let mut areas = Areas::default();
                     let mut size = None;
                     if let Some(remote) = probe {
                         let input = source(remote.as_raw_fd());
-                        if let Some(prompt) = prompt {
-                            run(
-                                Request {
-                                    source: Source::Display,
-                                    seconds: None,
-                                    audio: Audio::Off,
-                                    force_copy: false,
-                                },
-                                &preview_path,
-                                VideoInput {
-                                    source: &input,
-                                    crop: None,
-                                    recording: None,
-                                },
-                                &probe_revoked,
-                                &Inputs::default(),
-                                None,
-                            )
-                            .context("Read the region preview")?;
-                            drop(remote);
-                            let picked = region_picker::ask(
-                                &preview_path,
+                        areas = pick_areas(
+                            request,
+                            &input,
+                            &preview,
+                            AreaPicker {
                                 prompt,
-                                prior_region,
-                                &probe_revoked,
-                                probe_control.as_ref(),
-                            )?;
-                            std::fs::remove_file(preview_path)?;
-                            size = Some(picked.frame);
-                            crop = Some(picked);
-                        } else {
-                            if let Some(control) = &probe_control {
-                                control.set_phase(Phase::CheckingEncoder);
-                            }
-                            size = Some(
-                                source_size(&input, &probe_revoked, probe_control.as_ref())
-                                    .context("Check the selected source dimensions")?,
-                            );
+                                prior: prior_region,
+                                privacy: recording.privacy_mask,
+                            },
+                            &probe_revoked,
+                            probe_control.as_ref(),
+                        )?;
+                        if request.seconds.is_some() {
+                            size = Some(match areas.crop.or(areas.mask) {
+                                Some(area) => area.frame,
+                                None => {
+                                    if let Some(control) = &probe_control {
+                                        control.set_phase(Phase::CheckingEncoder);
+                                    }
+                                    source_size(&input, &probe_revoked, probe_control.as_ref())
+                                        .context("Check the selected source dimensions")?
+                                }
+                            });
                         }
                     }
                     let plan = request
@@ -462,13 +434,13 @@ async fn portal_capture(
                                 request,
                                 &recording,
                                 size.context("No source dimensions")?,
-                                crop,
+                                areas.crop,
                                 probe_control.as_ref(),
                                 &probe_revoked,
                             )
                         })
                         .transpose()?;
-                    Ok::<_, anyhow::Error>((crop, plan))
+                    Ok::<_, anyhow::Error>((areas, plan))
                 })
                 .await?;
                 let remote = portal
@@ -482,14 +454,15 @@ async fn portal_capture(
                         &path,
                         VideoInput {
                             source: &live_source,
-                            crop,
+                            crop: areas.crop,
+                            mask: areas.mask,
                             recording: plan.as_ref(),
                         },
                         &worker_revoked,
                         &audio,
                         control.as_ref(),
                     )
-                    .map(|outcome| (outcome, crop))
+                    .map(|outcome| (outcome, areas.crop))
                 })
                 .await
             };
@@ -652,9 +625,81 @@ fn source_size(
     }
 }
 
+#[derive(Default)]
+struct Areas {
+    crop: Option<ApprovedRegion>,
+    mask: Option<ApprovedRegion>,
+}
+
+struct AreaPicker {
+    prompt: Option<async_channel::Sender<crate::RegionPrompt>>,
+    prior: Option<ApprovedRegion>,
+    privacy: bool,
+}
+
+fn pick_areas(
+    request: Request,
+    source: &str,
+    path: &Path,
+    picker: AreaPicker,
+    revoked: &AtomicBool,
+    control: Option<&SessionControl>,
+) -> Result<Areas> {
+    let privacy = request.seconds.is_some() && picker.privacy;
+    let Some(prompt) = picker.prompt else {
+        ensure!(
+            !privacy,
+            "Select a privacy mask before starting the recording"
+        );
+        return Ok(Areas::default());
+    };
+    // The preview remains private and ephemeral for both sequential choices.
+    let preview = path.with_file_name("region-preview.png");
+    run(
+        Request {
+            source: Source::Display,
+            seconds: None,
+            audio: Audio::Off,
+            force_copy: false,
+        },
+        &preview,
+        VideoInput {
+            source,
+            crop: None,
+            mask: None,
+            recording: None,
+        },
+        revoked,
+        &Inputs::default(),
+        None,
+    )
+    .context("Read the selected source preview")?;
+    let pick = (|| {
+        let crop = (request.source == Source::Region)
+            .then(|| {
+                region_picker::ask(
+                    &preview,
+                    prompt.clone(),
+                    picker.prior,
+                    false,
+                    revoked,
+                    control,
+                )
+            })
+            .transpose()?;
+        let mask = privacy
+            .then(|| region_picker::ask(&preview, prompt, None, true, revoked, control))
+            .transpose()?;
+        Ok(Areas { crop, mask })
+    })();
+    std::fs::remove_file(&preview)?;
+    pick
+}
+
 struct VideoInput<'a> {
     source: &'a str,
     crop: Option<ApprovedRegion>,
+    mask: Option<ApprovedRegion>,
     recording: Option<&'a RecordingPlan>,
 }
 
@@ -1079,12 +1124,17 @@ fn run_configured(
     let VideoInput {
         source,
         crop,
+        mask,
         recording,
     } = video;
     let center_crop = req.source == Source::Region && crop.is_none();
     let mut description = format!(
         "{source} ! queue name=video_ingest max-size-buffers=4 max-size-bytes=0 max-size-time=0 leaky=downstream ! "
     );
+    if mask.is_some() {
+        description
+            .push_str("videoconvert ! video/x-raw,format=BGRA ! identity name=privacy_mask ! ");
+    }
     if let Some(crop) = crop {
         let frame = crop.frame;
         let rect = crop.rect;
@@ -1189,12 +1239,17 @@ fn run_configured(
     let limit = if control.is_some() { None } else { req.seconds };
     let input = stats.clone();
     let src = element("source")?.static_pad("src").unwrap();
+    let privacy_locked = Arc::new(AtomicBool::new(false));
+    if let Some(mask) = mask {
+        crate::privacy::install(&src, &element("privacy_mask")?, mask, &privacy_locked);
+    }
     let timeline = Arc::new(Mutex::new(PauseTimeline::default()));
     let video_timeline = Arc::clone(&timeline);
     let gate = Arc::new(AtomicBool::new(false));
     let video_gate = Arc::clone(&gate);
+    let blocked_video = Arc::clone(&privacy_locked);
     src.add_probe(gst::PadProbeType::BUFFER, move |_, info| {
-        if video_gate.load(Ordering::Acquire) {
+        if video_gate.load(Ordering::Acquire) || blocked_video.load(Ordering::Acquire) {
             return gst::PadProbeReturn::Drop;
         }
         if let Some(buffer) = info.buffer_mut() {
@@ -1350,11 +1405,24 @@ fn run_configured(
     let mut overload = Overload::new(start);
     let mut stopping = None;
     let mut paused = false;
+    let mut mask_paused = false;
     let mut source_ended = false;
     let mut safety_stop = None;
     let mut storage = crate::storage::Watch::new(path)?;
     loop {
         let mut lost = revoked.load(Ordering::Acquire);
+        if !mask_paused && privacy_locked.load(Ordering::Acquire) {
+            ensure!(
+                first_frame.is_some() && control.is_some(),
+                "The privacy mask no longer matches the selected source"
+            );
+            mask_paused = true;
+            paused = true;
+            gate.store(true, Ordering::Release);
+            if let Some(control) = control {
+                control.lock_privacy();
+            }
+        }
         if let Some(msg) = bus.timed_pop(gst::ClockTime::from_mseconds(25)) {
             if let Some(segments) = &mut segments {
                 segments.observe(&msg)?;
@@ -1454,7 +1522,7 @@ fn run_configured(
             if control.stopped() && first_frame.is_none() {
                 return Err(CaptureCancelled.into());
             }
-            let wants_pause = control.wants_pause();
+            let wants_pause = mask_paused || control.wants_pause();
             if first_frame.is_some()
                 && !control.stopped()
                 && paused != wants_pause
@@ -1630,6 +1698,7 @@ mod tests {
                 VideoInput {
                     source: "videotestsrc is-live=true name=source ! video/x-raw,width=320,height=180,framerate=30/1",
                     crop: None,
+                    mask: None,
                     recording: Some(&plan),
                 },
                 &revoked, &Inputs::default(), None,
@@ -1701,6 +1770,7 @@ mod tests {
             VideoInput {
                 source: "videotestsrc name=source num-buffers=1 ! video/x-raw,width=320,height=180",
                 crop: None,
+                mask: None,
                 recording: None,
             },
             &AtomicBool::new(false),
@@ -1769,6 +1839,7 @@ mod tests {
                     VideoInput {
                         source: &input,
                         crop,
+                        mask: None,
                         recording: None,
                     },
                     &AtomicBool::new(false),

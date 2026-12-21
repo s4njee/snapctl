@@ -226,6 +226,7 @@ pub struct Settings {
     pub frame_rate: FrameRate,
     pub rate_control: RateControl,
     pub allow_software_fallback: bool,
+    pub privacy_mask: bool,
 }
 
 impl Settings {

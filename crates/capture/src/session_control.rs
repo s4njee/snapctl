@@ -25,6 +25,7 @@ pub struct Status {
     pub overloaded: bool,
     pub microphone_unavailable: bool,
     pub storage_warning: Option<&'static str>,
+    pub privacy_locked: bool,
     pub software_offer: Option<Arc<str>>,
 }
 
@@ -40,6 +41,7 @@ struct State {
     microphone_device: Option<Option<String>>,
     microphone_unavailable: bool,
     storage_warning: Option<&'static str>,
+    privacy_locked: bool,
     recording_path: Option<Arc<str>>,
     transfer: Option<&'static str>,
     overloaded: bool,
@@ -92,12 +94,16 @@ impl SessionControl {
             overloaded: state.overloaded,
             microphone_unavailable: state.microphone_unavailable,
             storage_warning: state.storage_warning,
+            privacy_locked: state.privacy_locked,
             software_offer: state.software_offer.clone(),
         }
     }
 
     pub fn toggle_pause(&self) {
         let mut state = self.state.lock().unwrap();
+        if state.privacy_locked {
+            return;
+        }
         state.pause_requested = match state.phase {
             Phase::Recording => true,
             Phase::Paused => false,
@@ -180,6 +186,11 @@ impl SessionControl {
 
     pub(crate) fn set_transfer(&self, transfer: &'static str) {
         self.state.lock().unwrap().transfer = Some(transfer);
+    }
+
+    pub(crate) fn lock_privacy(&self) {
+        self.state.lock().unwrap().privacy_locked = true;
+        self.set_phase(Phase::Paused);
     }
 
     pub(crate) fn set_storage_warning(&self, reason: &'static str) {
