@@ -16,7 +16,7 @@ use std::{
     sync::Arc,
 };
 
-const HEADER: f32 = 88.;
+const HEADER: f32 = 108.;
 const FOOTER: f32 = 48.;
 const INSET: f32 = 12.;
 
@@ -25,15 +25,17 @@ enum Tool {
     Crop,
     Arrow,
     Highlight,
+    Redact,
     Text,
     Step,
 }
 
 impl Tool {
-    const ALL: [(Self, &'static str); 5] = [
+    const ALL: [(Self, &'static str); 6] = [
         (Self::Crop, "Crop"),
         (Self::Arrow, "Arrow"),
         (Self::Highlight, "Highlight"),
+        (Self::Redact, "Redact"),
         (Self::Text, "Text"),
         (Self::Step, "Step"),
     ];
@@ -43,6 +45,7 @@ impl Tool {
             Self::Crop => "Drag to keep a rectangular area.",
             Self::Arrow => "Drag toward the detail you want to point to.",
             Self::Highlight => "Drag over the area to highlight.",
+            Self::Redact => "Drag to cover sensitive pixels with opaque black.",
             Self::Text => "Type a label, then click where it should appear.",
             Self::Step => "Click to place the next numbered step.",
         }
@@ -296,6 +299,9 @@ impl Editor {
             Tool::Highlight if region.width() > 0 && region.height() > 0 => {
                 self.commit(Mark::Highlight(region), cx)
             }
+            Tool::Redact if region.width() > 0 && region.height() > 0 => {
+                self.commit(Mark::Redact(region), cx)
+            }
             Tool::Arrow if start != end => self.commit(Mark::Arrow(start, end), cx),
             _ => cx.notify(),
         }
@@ -383,7 +389,12 @@ impl Editor {
             .and_then(Path::file_stem)
             .and_then(|name| name.to_str())
             .unwrap_or("Snapctl");
-        let suggestion = format!("{stem}-edited.png");
+        let suffix = if self.has_redaction() {
+            "redacted"
+        } else {
+            "edited"
+        };
+        let suggestion = format!("{stem}-{suffix}.png");
         let picker = cx.prompt_for_new_path(&folder, Some(&suggestion));
         let image = self.image.clone();
         let marks = self.marks.clone();
@@ -415,6 +426,12 @@ impl Editor {
         })
         .detach();
         cx.notify();
+    }
+
+    fn has_redaction(&self) -> bool {
+        self.marks
+            .iter()
+            .any(|mark| matches!(mark, Mark::Redact(_)))
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -642,6 +659,17 @@ impl Render for Editor {
                             ),
                     ),
             )
+            .when(self.has_redaction() && self.source.is_some(), |view| {
+                view.child(
+                    div()
+                        .absolute()
+                        .top(px(HEADER - 24.))
+                        .left(px(10.))
+                        .text_sm()
+                        .text_color(palette.accent)
+                        .child("The unredacted original still exists."),
+                )
+            })
             .child(
                 div()
                     .absolute()
@@ -662,7 +690,11 @@ impl Render for Editor {
                         |editor, _, cx| editor.copy(cx),
                     ))
                     .child(choice(
-                        "Save Copy…",
+                        if self.has_redaction() {
+                            "Save Redacted Copy…"
+                        } else {
+                            "Save Copy…"
+                        },
                         !self.busy,
                         false,
                         cx,

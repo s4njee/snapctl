@@ -10,6 +10,7 @@ pub enum Mark {
     Crop(Region),
     Arrow(Point, Point),
     Highlight(Region),
+    Redact(Region),
     Text(Point, String),
     Step(Point, u32),
 }
@@ -61,7 +62,7 @@ pub(super) fn flatten(image: &RgbaImage, marks: &[Mark]) -> RgbaImage {
     let mut fonts = None;
     for mark in marks {
         match mark {
-            Mark::Crop(_) => {}
+            Mark::Crop(_) | Mark::Redact(_) => {}
             Mark::Highlight(region) => fill(&mut pixels, *region, Rgba([255, 215, 38, 108])),
             Mark::Arrow(start, end) => {
                 let start = (start.0 as f32, start.1 as f32);
@@ -95,6 +96,16 @@ pub(super) fn flatten(image: &RgbaImage, marks: &[Mark]) -> RgbaImage {
                 line(&mut pixels, center, center, diameter, ink);
                 let fonts = fonts.get_or_insert_with(Text::new);
                 fonts.paint(&mut pixels, *at, &step.to_string(), diameter * 0.67, true);
+            }
+        }
+    }
+    // Redaction must cover every lower layer and fully replace alpha as well as color.
+    for mark in marks {
+        if let Mark::Redact(region) = mark {
+            for y in region.top..region.bottom.min(frame.height) {
+                for x in region.left..region.right.min(frame.width) {
+                    pixels.put_pixel(x, y, Rgba([0, 0, 0, 255]));
+                }
             }
         }
     }
@@ -242,6 +253,46 @@ mod tests {
                 .pixels()
                 .all(|pixel| *pixel == Rgba([40, 75, 95, 255]))
         );
+        Ok(())
+    }
+    #[test]
+    fn redaction_replaces_pixels_and_alpha_and_emits_no_embedded_original() -> Result<()> {
+        let original = RgbaImage::from_fn(32, 32, |x, y| Rgba([x as u8 * 7, y as u8 * 7, 161, 40]));
+        let start = Region::between((7, 3), (24, 19));
+        let crop = Region::between((4, 1), (28, 23));
+        let png = png(
+            &original,
+            &[
+                Mark::Redact(start),
+                Mark::Highlight(start),
+                Mark::Arrow((4, 8), (26, 8)),
+                Mark::Crop(crop),
+            ],
+        )?;
+        let exported = image::load_from_memory(&png)?.into_rgba8();
+        for y in start.top..start.bottom {
+            for x in start.left..start.right {
+                assert_eq!(
+                    *exported.get_pixel(x - crop.left, y - crop.top),
+                    Rgba([0, 0, 0, 255])
+                );
+            }
+        }
+        assert_eq!(
+            *exported.get_pixel(0, 0),
+            *original.get_pixel(crop.left, crop.top)
+        );
+        assert_eq!(*original.get_pixel(7, 3), Rgba([49, 21, 161, 40]));
+        let mut offset = 8;
+        while offset < png.len() {
+            let size = u32::from_be_bytes(png[offset..offset + 4].try_into().unwrap()) as usize;
+            assert!(matches!(
+                &png[offset + 4..offset + 8],
+                b"IHDR" | b"IDAT" | b"IEND"
+            ));
+            offset += size + 12;
+        }
+        assert_eq!(offset, png.len());
         Ok(())
     }
 }
