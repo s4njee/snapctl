@@ -312,7 +312,7 @@ final class Writer: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
             file.endSession(atSourceTime: end)
             video.markAsFinished()
             let adapter = MTLCreateSystemDefaultDevice()?.name ?? "Apple Silicon"
-            print("adapter=\(adapter) encoder=VideoToolbox/\(codec.uppercased()) hardware=true format=NV12 size=\(config.width)x\(config.height) frames=\(frames) drops=\(drops) explicit_copies=\(copies) system_packets=\(audioPackets[.audio, default: 0]) mic_packets=\(audioPackets[.microphone, default: 0]) first_pts_s=\(first.seconds) last_pts_s=\(last.seconds)")
+            print("adapter=\(adapter) encoder=VideoToolbox/\(codec.uppercased()) hardware=true format=NV12 size=\(config.width)x\(config.height) frames=\(frames) drops=\(drops) explicit_copies=\(copies) source_ended=\(sourceEnded ? 1 : 0) system_packets=\(audioPackets[.audio, default: 0]) mic_packets=\(audioPackets[.microphone, default: 0]) first_pts_s=\(first.seconds) last_pts_s=\(last.seconds)")
         }
         await file.finishWriting()
         guard file.status == .completed else { throw file.error ?? Failure("Finalization failed") }

@@ -1,6 +1,7 @@
 use crate::{
     Audio, CaptureOutcome, LinuxOptions, Request, Source,
     audio::{AudioDevices, AudioInventory, TrackLayout, gain_multiplier},
+    diagnostics::{self, ResultKind},
     recording::{self, Encoder, EncoderChoice, Resolution, Target},
     region_picker::{self, ApprovedRegion},
     segments::Segments,
@@ -136,6 +137,13 @@ pub fn capture(request: Request, path: &Path, options: LinuxOptions<'_>) -> Resu
                     options.region_selector.is_some(),
                     options.include_cursor,
                 ));
+    if request.seconds.is_some() {
+        diagnostics::begin(if native {
+            "X11"
+        } else {
+            "Wayland portal and PipeWire"
+        });
+    }
     if native {
         return x11_capture(request, path, audio, options);
     }
@@ -1288,6 +1296,16 @@ fn run_configured(
     }
     if let Some(plan) = recording {
         let enc = element("encoder")?;
+        diagnostics::codec(
+            plan.encoder
+                .gpu
+                .as_ref()
+                .map(|adapter| adapter.name.as_str()),
+            &plan.encoder.factory_name(),
+            plan.encoded.width,
+            plan.encoded.height,
+            plan.encoded.fps,
+        );
         println!(
             "recording_path={} encoder={} target={}x{}@{}",
             plan.encoder.name(),
@@ -1444,6 +1462,9 @@ fn run_configured(
                         }
                         let offer_compatible =
                             matches!(name.as_str(), "encoder" | "video_convert" | "video_parse");
+                        if offer_compatible {
+                            diagnostics::finish(ResultKind::Encoder);
+                        }
                         return Err(segments.interrupted(reason, offer_compatible).into());
                     }
                     bail!("{reason}");
@@ -1457,6 +1478,12 @@ fn run_configured(
                 control.set_phase(Phase::Recording);
             }
             if let Some(caps) = src.current_caps() {
+                if recording.is_some()
+                    && let Some(structure) = caps.structure(0)
+                    && let Ok(format) = structure.get::<String>("format")
+                {
+                    diagnostics::format(&format);
+                }
                 println!("source_caps={caps}");
             }
         }
@@ -1469,6 +1496,7 @@ fn run_configured(
                 if path_transfer != Some(transfer) {
                     path_transfer = Some(transfer);
                     println!("video_transfer={}", transfer.label());
+                    diagnostics::transfer(transfer.label());
                     if let Some(control) = control {
                         control.set_transfer(transfer.label());
                     }
@@ -1580,6 +1608,10 @@ fn run_configured(
         let cadence = cadence.context("No video cadence element")?;
         let overruns = queue_drops.load(Ordering::Relaxed);
         let late = late_frames.load(Ordering::Relaxed);
+        diagnostics::counts(s.output, overruns + late, s.copies);
+        if mask_paused {
+            diagnostics::finish(ResultKind::Privacy);
+        }
         println!(
             "frames={} drops={} queue_drops={overruns} late_frames={late} rate_drops={} duplicates={} staged_frames={} explicit_copies={} first_pts={:?} last_pts={:?} elapsed_s={:.3}",
             s.output,

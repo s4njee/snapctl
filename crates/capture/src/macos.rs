@@ -183,7 +183,11 @@ pub(crate) fn capture(request: Request, path: &Path, options: Options<'_>) -> Re
             "{}",
             String::from_utf8_lossy(&result.stderr).trim()
         );
-        print!("{}", String::from_utf8_lossy(&result.stdout));
+        let stdout = String::from_utf8_lossy(&result.stdout);
+        for line in stdout.lines() {
+            capture_diagnostics(line);
+        }
+        print!("{stdout}");
         return Ok(());
     };
     let mut child = command
@@ -207,6 +211,7 @@ pub(crate) fn capture(request: Request, path: &Path, options: Options<'_>) -> Re
                     "state=paused" => Phase::Paused,
                     "state=finalizing" => Phase::Finalizing,
                     _ => {
+                        capture_diagnostics(&line);
                         println!("{line}");
                         continue;
                     }
@@ -253,4 +258,49 @@ pub(crate) fn capture(request: Request, path: &Path, options: Options<'_>) -> Re
         );
         Ok(())
     })
+}
+
+fn capture_diagnostics(line: &str) {
+    use crate::diagnostics::{self, ResultKind};
+    let Some((adapter, fields)) = line
+        .strip_prefix("adapter=")
+        .and_then(|line| line.split_once(" encoder="))
+    else {
+        return;
+    };
+    let mut parts = fields.split_whitespace();
+    let Some(encoder) = parts
+        .next()
+        .and_then(|name| name.strip_prefix("VideoToolbox/"))
+    else {
+        return;
+    };
+    let encoder = match encoder {
+        "H264" => "VideoToolbox H.264",
+        "HEVC" => "VideoToolbox HEVC",
+        _ => return,
+    };
+    let fields: std::collections::HashMap<_, _> =
+        parts.filter_map(|field| field.split_once('=')).collect();
+    if let Some((width, height)) = fields.get("size").and_then(|size| size.split_once('x'))
+        && let (Ok(width), Ok(height)) = (width.parse(), height.parse())
+    {
+        diagnostics::codec(Some(adapter), encoder, width, height, 30);
+    }
+    if fields.get("format") == Some(&"NV12") {
+        diagnostics::format("NV12");
+    }
+    let count = |name| {
+        fields
+            .get(name)
+            .and_then(|number| number.parse::<u64>().ok())
+    };
+    if let (Some(frames), Some(drops), Some(copies)) =
+        (count("frames"), count("drops"), count("explicit_copies"))
+    {
+        diagnostics::counts(frames, drops, copies);
+    }
+    if fields.get("source_ended") == Some(&"1") {
+        diagnostics::finish(ResultKind::SourceEnded);
+    }
 }

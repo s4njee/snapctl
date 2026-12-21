@@ -4,6 +4,8 @@ mod appearance;
 mod audio_settings;
 mod bar;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+mod diagnostics_window;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod export_queue;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod export_window;

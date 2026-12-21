@@ -34,6 +34,8 @@ Choose **Edit** from the Linux screenshot preview or **Edit Screenshot** from th
 
 Open Appearance from the Linux tray or capture bar to set the accent and background tint independently. Choose an xxplorer swatch, enter a custom hex color, or use the theme or desktop accent. Choose Blackbird, Light, Dark, High Contrast, or Follow System. Set the interface size to 100%, 125%, or 150% and enable Reduce motion for a steady recording indicator. Snapctl also follows the desktop’s reduced-motion preference. Changes apply to open windows and persist across restarts. Reset appearance restores the default red accent and Blackbird background.
 
+Open **Diagnostics** from the tray or menu bar to preview and copy the last recording’s platform, encoder, frame transport, drop counts, and result. The report excludes capture contents, paths, and raw errors.
+
 Open Keyboard Shortcuts from the Linux tray or Appearance and select Enable shortcuts. The suggested Ctrl+Shift combinations are F8 for screenshots, F9 for start or stop, F10 for pause or resume, and F11 for microphone mute. The panel shows the bindings assigned by the desktop and flags conflicts and unassigned actions. Use Configure shortcuts to rebind them and the capture bar or tray when shortcuts are unavailable. A development build creates a hidden desktop entry on first enable when it needs an application ID for the portal.
 
 ```sh

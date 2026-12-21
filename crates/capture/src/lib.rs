@@ -2,6 +2,8 @@
 use anyhow::{Context, Result, ensure};
 use std::path::Path;
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod diagnostics;
 pub mod export;
 
 #[cfg(target_os = "macos")]
@@ -130,7 +132,16 @@ impl Request {
         );
         let session = recovery::Session::start(&output, container)?;
         let stage = session.stage(container);
-        match linux::capture(self, &stage, options) {
+        let captured = linux::capture(self, &stage, options);
+        use diagnostics::ResultKind;
+        diagnostics::finish(match &captured {
+            Ok(CaptureOutcome::Complete) => ResultKind::Complete,
+            Ok(CaptureOutcome::SourceEnded) => ResultKind::SourceEnded,
+            Ok(CaptureOutcome::SafelyStopped(_)) => ResultKind::Storage,
+            Err(error) if error.is::<session_control::CaptureCancelled>() => ResultKind::Cancelled,
+            Err(_) => ResultKind::Unavailable,
+        });
+        match captured {
             Ok(outcome) => {
                 if let Err(error) = session.publish(&stage, &output, container, false) {
                     let path = session.segments_path();
@@ -201,7 +212,19 @@ impl Request {
 
     #[cfg(target_os = "macos")]
     pub fn capture_macos(self, output: &Path, options: macos::Options<'_>) -> Result<()> {
-        self.publish(output, |stage| macos::capture(self, stage, options))
+        if self.seconds.is_some() {
+            diagnostics::begin("ScreenCaptureKit");
+        }
+        let capture = self.publish(output, |stage| macos::capture(self, stage, options));
+        if self.seconds.is_some() {
+            use diagnostics::ResultKind;
+            diagnostics::finish(match &capture {
+                Ok(()) => ResultKind::Complete,
+                Err(error) if error.is::<macos::Cancelled>() => ResultKind::Cancelled,
+                Err(_) => ResultKind::Unavailable,
+            });
+        }
+        capture
     }
 }
 

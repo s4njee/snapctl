@@ -231,7 +231,9 @@ Linux recording settings offer an opt-in mask selected on a frame from the appro
 - [ ] **E12.1** As a developer, I can run the benchmark suite below from a clean build. Save per-platform results and compare them with the previous release. Investigate regressions before advertising a preset.
 - [ ] **E12.2** As a user, I can install a Linux package and a signed, notarized arm64 macOS app without a development toolchain. Verify install, upgrade, uninstall, permissions and codec availability on clean machines. Evaluate Flatpak separately for portal and GPU access.
 - [ ] **E12.3** As a maintainer, I can reproduce the shipped dependency set. Record Rust, GPUI, media build flags and licenses, review [FFmpeg redistribution requirements](https://ffmpeg.org/legal.html) and codec distribution terms, and include notices. Choose an executable name that avoids colliding with [Canonical's snapctl](https://snapcraft.io/docs/how-to-guides/snap-development/use-snapctl/).
-- [ ] **E12.4** As a user, I can copy a sanitized diagnostics report showing OS, graphics adapter, encoder, negotiated formats, drops and error reasons. Preview the report before sharing. No automatic uploads.
+- [x] **E12.4** As a user, I can copy a sanitized diagnostics report showing OS, graphics adapter, encoder, negotiated formats, drops and error reasons. Preview the report before sharing. No automatic uploads.
+
+The diagnostics preview uses typed recording data and excludes raw errors, paths, window names, and frames. Linux and macOS tests verified that path-like and multiline labels are omitted before the user can copy the report.
 
 ### E13 · Windows support — M4
 
