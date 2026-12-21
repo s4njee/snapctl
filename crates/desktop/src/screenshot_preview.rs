@@ -5,13 +5,12 @@ use gpui::{
     App, Bounds, Context, Div, FocusHandle, KeyDownEvent, Render, Role, Stateful, Window,
     WindowBounds, WindowOptions, div, img, prelude::*, px, size,
 };
-use std::{path::PathBuf, sync::Arc};
+use std::path::PathBuf;
 
 struct Preview {
     capture: Delivery,
     focus: FocusHandle,
     saved: Option<PathBuf>,
-    edit_folder: Option<Arc<tempfile::TempDir>>,
     working: bool,
     needs_folder: bool,
     status: String,
@@ -43,7 +42,6 @@ pub fn open(capture: Delivery, cx: &mut App) -> Result<()> {
                     needs_folder: capture.failed_to_save(),
                     capture,
                     focus,
-                    edit_folder: None,
                     working: false,
                 }
             })
@@ -188,35 +186,9 @@ impl Preview {
     }
 
     fn edit(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        if self.edit_folder.is_none() {
-            match tempfile::tempdir() {
-                Ok(folder) => self.edit_folder = Some(Arc::new(folder)),
-                Err(error) => {
-                    self.status = format!("Could not prepare an editable copy. {error}");
-                    cx.notify();
-                    return;
-                }
-            }
-        }
-        let folder = self.edit_folder.as_ref().unwrap().clone();
         let png = self.capture.png.clone();
-        self.run(cx, async move {
-            let path = folder.path().join("Snapctl.png");
-            if !path.try_exists()? {
-                screenshot::save_as(&png, path.clone(), screenshot::Format::Png)?;
-            }
-            let file = std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(path)?;
-            ashpd::desktop::open_uri::OpenFileRequest::default()
-                .writeable(true)
-                .ask(true)
-                .send_file(&file)
-                .await?
-                .response()?;
-            Ok("Opened an editable copy. Save your changes from the editor.".into())
-        });
+        let original = self.saved.clone();
+        cx.defer(move |cx| crate::markup::open(png, original, cx));
     }
 
     fn reveal(&mut self, _: &mut Window, cx: &mut Context<Self>) {

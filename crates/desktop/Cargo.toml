@@ -9,13 +9,16 @@ gpui = { package = "gpui-pre", version = "=0.3.5" }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.5", features = ["wayland", "x11", "runtime_shaders"] }
 snapctl-capture = { path = "../capture" }
 
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+cosmic-text = "0.19"
+snapctl-core = { path = "../core" }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 arboard = { version = "3.7", features = ["wayland-data-control"] }
 ashpd = { version = "0.13", default-features = false, features = ["async-io", "global_shortcuts", "open_uri", "settings"] }
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 futures-lite = "2"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "avif"] }
-snapctl-core = { path = "../core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
@@ -23,6 +26,7 @@ async-channel = "2"
 ksni = { version = "0.3.7", default-features = false, features = ["async-io"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
 async-channel = "2"
 objc2 = "0.6"
 raw-window-handle = "0.6"

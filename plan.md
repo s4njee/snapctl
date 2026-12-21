@@ -216,9 +216,11 @@ Maintain an extensible format registry. Evaluate emerging codecs such as VVC/H.2
 
 ### E11 · Markup and privacy — M3
 
-- [ ] **E11.1** As a support engineer, I can crop, draw arrows, add text, highlight, number steps and undo edits before copying or saving a screenshot. Keep the original unchanged unless I explicitly replace it.
+- [x] **E11.1** As a support engineer, I can crop, draw arrows, add text, highlight, number steps and undo edits before copying or saving a screenshot. Keep the original unchanged unless I explicitly replace it.
 - [ ] **E11.2** As a user sharing sensitive material, I can apply opaque redactions and export a flattened copy with no underlying pixels, edit layers, embedded original or original thumbnail. Warn when an unredacted master is still present.
 - [ ] **E11.3** As a presenter, I can preview fixed privacy masks that apply before recording or replay buffering. Test with a moving secret behind the mask. Pause if a source resize invalidates mask placement. Keep recordings local and omit window titles, paths and captured content from diagnostics by default.
+
+The editor opened a generated screenshot and rendered a crop, arrow, highlight, text label and numbered step to a separate PNG. The tests checked output dimensions and changed pixels while preserving the input image.
 
 ### E12 · Performance, packaging and release — M3
 

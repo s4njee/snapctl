@@ -14,6 +14,8 @@ mod icons;
 mod mac_menu;
 #[cfg(target_os = "macos")]
 mod mac_settings;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod markup;
 #[cfg(target_os = "linux")]
 mod recents;
 #[cfg(target_os = "linux")]
