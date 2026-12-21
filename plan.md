@@ -148,6 +148,8 @@ Use the current local `xcalibur` working tree as the visual reference. The live 
 - [x] **E04.3** As a user, I can include or hide the cursor when supported. Handle embedded and metadata cursors without drawing twice. On source loss, stop and preserve the clip. Never substitute another display silently.
 - [ ] **E04.4** As a Linux user, I can see which modes my desktop supports. Extend the Plasma tests to GNOME Wayland and an X11 session in M3. Add a native X11 fallback where portals cannot supply the required source. Explain unavailable modes in place.
 
+The native X11 picker appeared when the ScreenCast portal had no source in a private Xvfb session. The GPUI app selected a generated window by keyboard and saved a 480 × 270 PNG that FFprobe decoded. The capture bar reports when the portal lacks a mode or cursor setting. Native fallback is restricted to X11 sessions and is selected before any portal permission request. The GNOME Wayland check still needs a GNOME session.
+
 ### E05 · Screenshots and clipboard — M1
 
 - [x] **E05.1** As a user, I can copy, save or do both in a single capture. Default to lossless PNG, remember the destination and offer JPEG, WebP and AVIF. Validate dimensions, transparency where supported, clipboard paste and color using known fixtures.

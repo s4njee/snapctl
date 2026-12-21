@@ -20,7 +20,9 @@ mod region_picker;
 pub use region_picker::RegionPrompt;
 
 #[cfg(target_os = "linux")]
-pub use linux::PreviousSource;
+pub use linux::{DesktopCapabilities, PreviousSource};
+#[cfg(target_os = "linux")]
+pub mod x11;
 
 #[cfg(target_os = "linux")]
 mod segments;
@@ -41,6 +43,7 @@ pub struct LinuxOptions<'a> {
     pub region_selector: Option<async_channel::Sender<RegionPrompt>>,
     pub recording: recording::Settings,
 }
+    pub x11_selector: Option<async_channel::Sender<x11::Prompt>>,
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CaptureOutcome {

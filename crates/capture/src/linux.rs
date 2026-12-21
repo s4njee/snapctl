@@ -5,6 +5,7 @@ use crate::{
     region_picker::{self, ApprovedRegion},
     segments::Segments,
     session_control::{CaptureCancelled, Phase, SessionControl},
+    x11,
 };
 use anyhow::{Context, Result, bail, ensure};
 use ashpd::desktop::{
@@ -37,44 +38,227 @@ impl PreviousSource {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct PortalModes {
+    window: bool,
+    display: bool,
+    hidden_cursor: bool,
+    visible_cursor: bool,
+}
+
+impl PortalModes {
+    fn supports(self, source: Source, freeform: bool, cursor: bool) -> bool {
+        let available = match source {
+            Source::Window => self.window,
+            Source::Region if freeform => self.window || self.display,
+            _ => self.display,
+        };
+        available
+            && if cursor {
+                self.visible_cursor
+            } else {
+                self.hidden_cursor
+            }
+    }
+}
+
+async fn portal_modes() -> Result<PortalModes> {
+    future::race(
+        async {
+            let portal = Screencast::new().await?;
+            let sources = portal.available_source_types().await?;
+            let mut modes = PortalModes {
+                window: sources.contains(SourceType::Window),
+                display: sources.contains(SourceType::Monitor),
+                hidden_cursor: true,
+                visible_cursor: false,
+            };
+            if portal.version() >= 2 {
+                let cursor = portal.available_cursor_modes().await?;
+                modes.hidden_cursor =
+                    cursor.contains(CursorMode::Hidden) || cursor.contains(CursorMode::Metadata);
+                modes.visible_cursor = cursor.contains(CursorMode::Embedded);
+            }
+            Ok(modes)
+        },
+        async {
+            async_io::Timer::after(Duration::from_secs(2)).await;
+            bail!("The desktop did not report its capture modes");
+        },
+    )
+    .await
+}
+
+pub struct DesktopCapabilities {
+    portal: PortalModes,
+    x11: bool,
+}
+
+impl DesktopCapabilities {
+    pub fn detect() -> Self {
+        let portal = future::block_on(portal_modes()).unwrap_or_default();
+        let x11 = x11::desktop_session()
+            && gst::init().is_ok()
+            && gst::ElementFactory::find("ximagesrc").is_some()
+            && x11::Desktop::connect().is_ok();
+        Self { portal, x11 }
+    }
+
+    pub fn source_hint(&self, source: Source, cursor: bool) -> &'static str {
+        if self.portal.supports(source, true, cursor) {
+            match source {
+                Source::Region => "Choose a supported window or display and draw a region.",
+                Source::Window => "Choose a window in the desktop picker.",
+                _ => "Choose a display in the desktop picker.",
+            }
+        } else if self.x11 {
+            "Choose a source in the Snapctl X11 picker."
+        } else if self.portal.supports(source, true, !cursor) {
+            "This source requires a different cursor setting."
+        } else if self.portal.window || self.portal.display {
+            "The desktop picker does not offer this source."
+        } else {
+            "Screen sharing is unavailable. Start a supported desktop session or check its portal."
+        }
+    }
+}
+
 pub fn capture(request: Request, path: &Path, options: LinuxOptions<'_>) -> Result<CaptureOutcome> {
     gst::init()?;
     let audio = Inputs::resolve(request, options.devices.clone())?;
-    if let Source::XWindow(id) = request.source {
-        ensure!(id != 0, "expected a specific X11 window");
-        let fps = request
-            .seconds
-            .map_or(30, |_| options.recording.frame_rate.fps());
-        let source = format!(
-            "ximagesrc xid={id} show-pointer={} use-damage=false name=source ! video/x-raw,framerate={fps}/1 ! identity",
-            options.include_cursor
-        );
-        let revoked = AtomicBool::new(false);
-        let control = options.control.as_ref();
-        let recording = request
-            .seconds
-            .map(|_| {
-                if let Some(control) = control {
-                    control.set_phase(Phase::CheckingEncoder);
-                }
-                let size = source_size(&source, &revoked, control)?;
-                RecordingPlan::prepare(request, &options.recording, size, None, control, &revoked)
-            })
-            .transpose()?;
-        return run(
-            request,
-            path,
-            VideoInput {
-                source: &source,
-                crop: None,
-                recording: recording.as_ref(),
-            },
-            &revoked,
-            &audio,
-            control,
-        );
+    let native = matches!(request.source, Source::XWindow(_))
+        || (x11::desktop_session()
+            && options.x11_selector.is_some()
+            && !future::block_on(portal_modes())
+                .unwrap_or_default()
+                .supports(
+                    request.source,
+                    options.region_selector.is_some(),
+                    options.include_cursor,
+                ));
+    if native {
+        return x11_capture(request, path, audio, options);
     }
     future::block_on(portal_capture(request, path, audio, options))
+}
+
+fn x11_capture(
+    request: Request,
+    path: &Path,
+    audio: Inputs,
+    mut options: LinuxOptions<'_>,
+) -> Result<CaptureOutcome> {
+    ensure!(
+        gst::ElementFactory::find("ximagesrc").is_some(),
+        "Native X11 capture needs the GStreamer ximagesrc plugin"
+    );
+    let desktop = x11::Desktop::connect()?;
+    let control = options.control.as_ref();
+    let target = match request.source {
+        Source::XWindow(id) => {
+            ensure!(id != 0, "Expected a specific X11 window");
+            desktop.window(id)?
+        }
+        source => desktop.choose(
+            source,
+            options
+                .x11_selector
+                .take()
+                .context("Open the X11 source picker")?,
+            control,
+        )?,
+    };
+    let fps = request
+        .seconds
+        .map_or(30, |_| options.recording.frame_rate.fps());
+    let source = target.pipeline(options.include_cursor, fps);
+    let revoked = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let (done, watch) = std::sync::mpsc::channel::<()>();
+        let monitored = &revoked;
+        scope.spawn(move || {
+            while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+                watch.recv_timeout(Duration::from_millis(150))
+            {
+                if !desktop.available(&target) {
+                    monitored.store(true, Ordering::Release);
+                    break;
+                }
+            }
+        });
+        let result = (|| {
+            let crop = if let Some(selector) = options.region_selector.take() {
+                let preview = path.with_file_name("region-preview.png");
+                run(
+                    Request {
+                        source: Source::Display,
+                        seconds: None,
+                        audio: Audio::Off,
+                        force_copy: false,
+                    },
+                    &preview,
+                    VideoInput {
+                        source: &source,
+                        crop: None,
+                        recording: None,
+                    },
+                    &revoked,
+                    &Inputs::default(),
+                    None,
+                )
+                .context("Read the X11 region preview")?;
+                let prior = options
+                    .previous
+                    .as_ref()
+                    .and_then(|previous| previous.region);
+                let selected = region_picker::ask(&preview, selector, prior, &revoked, control);
+                std::fs::remove_file(preview)?;
+                Some(selected?)
+            } else {
+                None
+            };
+            let recording = request
+                .seconds
+                .map(|_| {
+                    if let Some(control) = control {
+                        control.set_phase(Phase::CheckingEncoder);
+                    }
+                    let size = match crop {
+                        Some(crop) => crop.frame,
+                        None => source_size(&source, &revoked, control)?,
+                    };
+                    RecordingPlan::prepare(
+                        request,
+                        &options.recording,
+                        size,
+                        crop,
+                        control,
+                        &revoked,
+                    )
+                })
+                .transpose()?;
+            let outcome = run(
+                request,
+                path,
+                VideoInput {
+                    source: &source,
+                    crop,
+                    recording: recording.as_ref(),
+                },
+                &revoked,
+                &audio,
+                control,
+            )?;
+            if let Some(previous) = options.previous.as_mut()
+                && crop.is_some()
+            {
+                previous.region = crop;
+            }
+            Ok(outcome)
+        })();
+        drop(done);
+        result
+    })
 }
 
 async fn portal_capture(

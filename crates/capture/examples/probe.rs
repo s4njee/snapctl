@@ -2,6 +2,8 @@ use anyhow::{Context, Result, bail, ensure};
 use snapctl_capture::{Audio, Request, Source};
 
 fn main() -> Result<()> {
+    #[cfg(target_os = "linux")]
+    snapctl_capture::x11::initialize();
     let mut args = std::env::args_os().skip(1).peekable();
     #[cfg(target_os = "macos")]
     if args.peek().is_some_and(|arg| arg == "--microphones") {

@@ -5244,6 +5244,7 @@ dependencies = [
  "serde_json",
  "snapctl-core",
  "tempfile",
+ "x11rb",
 ]
 
 [[package]]

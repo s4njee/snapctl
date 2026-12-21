@@ -276,6 +276,8 @@ pub struct CaptureBar {
     busy: bool,
     message: Option<Notice>,
     #[cfg(target_os = "linux")]
+    desktop: Option<snapctl_capture::DesktopCapabilities>,
+    #[cfg(target_os = "linux")]
     portal: std::sync::Arc<std::sync::Mutex<snapctl_capture::PreviousSource>>,
     #[cfg(target_os = "linux")]
     control: Option<SessionControl>,
@@ -317,6 +319,20 @@ impl CaptureBar {
             }
             true
         });
+        #[cfg(target_os = "linux")]
+        {
+            let probe = cx
+                .background_executor()
+                .spawn(async { snapctl_capture::DesktopCapabilities::detect() });
+            cx.spawn(async move |bar, cx| {
+                let desktop = probe.await;
+                let _ = bar.update(cx, |bar, cx| {
+                    bar.desktop = Some(desktop);
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
         Self {
             root,
             focus: (0..CONTROLS.len())
@@ -326,6 +342,8 @@ impl CaptureBar {
             previous: Choices::default(),
             busy: false,
             message: None,
+            #[cfg(target_os = "linux")]
+            desktop: None,
             #[cfg(target_os = "linux")]
             portal: Default::default(),
             #[cfg(target_os = "linux")]
@@ -737,6 +755,43 @@ impl CaptureBar {
                             .is_ok();
                         if !active || !exists {
                             break;
+            let x11_selector = {
+                let (send, receive) = async_channel::bounded(1);
+                let session = control.clone();
+                cx.spawn(async move |bar, cx| {
+                    let Ok(prompt) = receive.recv().await else {
+                        return;
+                    };
+                    let Ok(window) = cx.update(|app| crate::x11_picker::open(prompt, app)) else {
+                        return;
+                    };
+                    loop {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(100))
+                            .await;
+                        let active = bar
+                            .update(cx, |view, _| {
+                                view.control
+                                    .as_ref()
+                                    .is_some_and(|current| current.same_session(&session))
+                            })
+                            .unwrap_or(false);
+                        let exists = window
+                            .update(cx, |_, window, _| {
+                                if !active {
+                                    window.remove_window();
+                                }
+                            })
+                            .is_ok();
+                        if !active || !exists {
+                            break;
+                        }
+                    }
+                })
+                .detach();
+                Some(send)
+            };
+            #[cfg(target_os = "linux")]
                         }
                     }
                 })
@@ -770,6 +825,7 @@ impl CaptureBar {
                     .map_err(|_| anyhow::anyhow!("Source grant lock failed"))?;
                 #[cfg(target_os = "linux")]
                 if !_restore {
+                    x11_selector,
                     previous.forget();
                 }
                 #[cfg(target_os = "linux")]
@@ -1162,6 +1218,10 @@ impl Render for CaptureBar {
     fn render(&mut self, window: &mut GpuiWindow, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = Palette::for_window(window, cx);
         let request = self.choices.request();
+        let hint = self.desktop.as_ref().map_or(hint, |desktop| {
+            desktop.source_hint(request.source, self.choices.include_cursor)
+        });
+        #[cfg(target_os = "linux")]
         let hint = match request.source {
             #[cfg(target_os = "linux")]
             Source::Region => "Choose a window or display, then select an area in its preview.",
@@ -1182,7 +1242,7 @@ impl Render for CaptureBar {
             };
             match status.phase {
                 Phase::Selecting => (
-                    "Choose a source in the system picker.".into(),
+                    "Choose a capture source.".into(),
                     icons::CLOCK,
                     palette.muted,
                     false,

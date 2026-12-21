@@ -31,6 +31,8 @@ mod theme;
 mod tray;
 
 use bar::CaptureBar;
+#[cfg(target_os = "linux")]
+mod x11_picker;
 use gpui::{App, Bounds, QuitMode, WindowBounds, WindowOptions, prelude::*, px, size};
 use std::time::Duration;
 
@@ -70,6 +72,8 @@ fn show(cx: &mut App) {
 fn main() {
     let argument = std::env::args().nth(1);
     let smoke = argument.as_deref() == Some("--smoke-test");
+    #[cfg(target_os = "linux")]
+    snapctl_capture::x11::initialize();
     let app = gpui_platform::application();
     app.on_reopen(show);
     app.run(move |cx| {
