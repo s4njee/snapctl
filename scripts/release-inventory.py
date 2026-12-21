@@ -2,6 +2,8 @@
 """Record the locked build graph and collect upstream notice texts."""
 
 import json
+import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -69,10 +71,14 @@ def main():
     for notice in sorted(fonts.glob("*-LICENSE.txt")):
         shutil.copyfile(notice, notices / notice.name)
     workspace = tomllib.loads((root / "Cargo.toml").read_text())
+    commit = optional("git", "-C", str(root), "rev-parse", "HEAD")
+    supplied = os.environ.get("SNAPCTL_SOURCE_COMMIT")
+    if supplied is not None and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", supplied) is None:
+        raise ValueError("SNAPCTL_SOURCE_COMMIT must be a Git object ID")
     inventory = {
         "version": workspace["workspace"]["package"]["version"],
-        "source_commit": optional("git", "-C", str(root), "rev-parse", "HEAD"),
-        "source_dirty": bool(optional("git", "-C", str(root), "status", "--porcelain")),
+        "source_commit": commit or supplied,
+        "source_dirty": bool(optional("git", "-C", str(root), "status", "--porcelain")) if commit else None,
         "rust": rust.strip(),
         "target": host,
         "build": "cargo build --release --locked -p snapctl-desktop",

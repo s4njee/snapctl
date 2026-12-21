@@ -38,15 +38,19 @@ def monitor(command, environment):
     )
     counters = {}
     codec = None
+    adapter = None
     for line in lines:
         if "frames=" in line and ("drops=" in line or "explicit_copies=" in line):
             counters.update(
                 {key: int(value) for key, value in re.findall(r"\b(\w+)=(\d+)", line) if key in COUNTERS}
             )
+        match = re.search(r"^(?:recording_path=Hardware · VA-API · ([^(/]+) \(|adapter=([^/=]+) encoder=)", line)
+        if match:
+            adapter = (match[1] or match[2]).strip()
         match = re.search(r"\bencoder=([A-Za-z0-9_/.-]+)", line)
         if match:
             codec = match[1]
-    return resources, counters, codec
+    return resources, counters, codec, adapter
 
 
 def benchmark(folder, seconds, size, fps):
@@ -72,7 +76,7 @@ def benchmark(folder, seconds, size, fps):
     with tempfile.TemporaryDirectory(prefix="snapctl-benchmark-", dir=folder) as cache:
         for label, arguments in variants:
             recording = Path(cache) / (label + (".mkv" if linux else ".mov"))
-            resources, counters, encoder = monitor(
+            resources, counters, encoder, adapter = monitor(
                 [str(script), str(recording), "--seconds", str(seconds), *arguments], environment,
             )
             decoded = json.loads(subprocess.check_output(
@@ -81,7 +85,8 @@ def benchmark(folder, seconds, size, fps):
                  "-of", "json", str(recording)], env=environment, text=True,
             ))
             runs.append({
-                "name": label, "encoder": encoder, "resources": resources, "counters": counters,
+                "name": label, "encoder": encoder, "adapter": adapter,
+                "resources": resources, "counters": counters,
                 "decoded": decoded, "file_size_bytes": recording.stat().st_size,
             })
     return runs
