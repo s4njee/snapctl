@@ -224,7 +224,7 @@ The editor opened a generated screenshot and rendered a crop, arrow, highlight, 
 
 The redaction test covered translucent source pixels and overlapping markup. Every redacted output pixel decoded as opaque black, and the exported PNG contained only image data chunks and no embedded original.
 
-Linux recording settings offer an opt-in mask selected on a frame from the approved source. The mask replaces pixels before cropping, scaling or encoding. The GStreamer test sent moving content and then changed frame width. Every delivered frame covered the masked area, and the resized frames were blocked. macOS recording masks still need implementation.
+Linux recording settings offer an opt-in mask selected on a frame from the approved source. The mask replaces pixels before cropping, scaling or encoding. The GStreamer test sent moving content and then changed frame width. Every delivered frame covered the masked area, and the resized frames were blocked. A separate end-to-end X11 run decoded 22 H.264 frames with opaque black pixels inside the selected mask and image content outside it. macOS recording masks still need implementation.
 
 ### E12 · Performance, packaging and release — M3
 
