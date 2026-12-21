@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Snapctl
+Comment=Take screenshots and record your screen
+Exec=snapctl-recorder
+Icon=camera-photo
+Terminal=false
+Categories=AudioVideo;Recorder;
+StartupNotify=true
