@@ -188,12 +188,14 @@ On the M1 Max, the ScreenCaptureKit-to-VideoToolbox pipeline reported actual har
 ### E10 · Modern codecs and animated exports — M3
 
 - [x] **E10.1** As a user, I can choose a destination preset and see valid codec, container and audio combinations. Label each option Hardware, Software, Export only or Unavailable with a reason. Recheck the [FFmpeg encoder set](https://ffmpeg.org/ffmpeg-codecs.html), native APIs and packaged libraries at each release.
-- [ ] **E10.2** As a user, I can trim a recording, crop, resize, change frame rate, adjust quality and remove audio. Remux compatible streams without quality loss. Explain when accurate cuts or effects require re-encoding. Show progress, cancel and retry without altering the master.
+- [x] **E10.2** As a user, I can trim a recording, crop, resize, change frame rate, adjust quality and remove audio. Remux compatible streams without quality loss. Explain when accurate cuts or effects require re-encoding. Show progress, cancel and retry without altering the master.
 - [ ] **E10.3** As a user sharing a short demonstration, I can export a selected range as an animated GIF. Preview width, fps, loop count, estimated size and dithering. Generate a palette from the trimmed clip and verify timing with a decoder.
 - [ ] **E10.4** As a user, I can export the same range as an [animated AVIF sequence](https://github.com/AOMediaCodec/libavif/wiki/Sequences) with quality, speed, timing and loop controls. Distinguish still AVIF from animated AVIF in the picker. Preview actual decoded frames and flag viewers that may show only the first frame.
 - [ ] **E10.5** As a user, I can queue multiple exports while keeping the original. Pause or throttle jobs when recording starts. Cancel removes partial outputs only. A failed export can be retried after restart.
 
 The Linux and Apple Silicon export matrix decoded all nine video presets from the same two-second fixture, each with 20 frames and two audio tracks. The 10-bit HEVC and AV1 outputs decoded as yuv420p10le. FFV1 preserved the fixture’s decoded pixel format. Unsupported muxers, encoders, and pixel formats show a reason in the preset list.
+
+The export edit test trimmed a generated clip to one second, cropped and resized it to 160 × 96, set 5 fps, and removed both audio tracks. Remuxing preserved all five encoded video packets. The cancelled run left the destination unpublished, and the master stayed byte-identical.
 
 | Use | Planned formats | Acceptance rule |
 |---|---|---|

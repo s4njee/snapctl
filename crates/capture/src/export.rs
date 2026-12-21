@@ -2,8 +2,11 @@
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     collections::HashSet,
+    io::{BufRead, BufReader, Read},
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
+    sync::atomic::Ordering,
+    time::Duration,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -265,39 +268,294 @@ fn invoke(command: &mut Command) -> Result<Output> {
 
 #[derive(serde::Deserialize)]
 struct ProbeOutput {
-    streams: Vec<VideoFormat>,
+    streams: Vec<Stream>,
+    format: Option<ProbeContainer>,
 }
 
 #[derive(serde::Deserialize)]
-struct VideoFormat {
-    pix_fmt: String,
+struct ProbeContainer {
+    duration: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct Stream {
+    codec_type: String,
+    codec_name: Option<String>,
+    width: Option<u32>,
+    height: Option<u32>,
+    pix_fmt: Option<String>,
     color_space: Option<String>,
     color_transfer: Option<String>,
     color_primaries: Option<String>,
+    disposition: Option<Disposition>,
 }
 
-fn video_format(source: &Path) -> Result<VideoFormat> {
-    let output = invoke(
-        Command::new(executable("ffprobe"))
-            .args([
-                "-v",
-                "error",
-                "-select_streams",
-                "V:0",
-                "-show_entries",
-                "stream=pix_fmt,color_space,color_transfer,color_primaries",
-                "-of",
-                "json",
-            ])
-            .arg(source),
-    )?;
-    let video: ProbeOutput =
+#[derive(serde::Deserialize)]
+struct Disposition {
+    attached_pic: u8,
+}
+
+pub struct Media {
+    pub width: u32,
+    pub height: u32,
+    pub duration: f64,
+    video: Stream,
+    audio: Vec<String>,
+}
+
+pub fn inspect(source: &Path) -> Result<Media> {
+    ensure!(source.is_file(), "Choose an existing recording");
+    let output = invoke(Command::new(executable("ffprobe"))
+        .args(["-v", "error", "-protocol_whitelist", "file,pipe", "-show_entries",
+               "stream=codec_type,codec_name,width,height,pix_fmt,color_space,color_transfer,color_primaries:stream_disposition=attached_pic:format=duration",
+               "-of", "json"])
+        .arg(source))?;
+    let probe: ProbeOutput =
         serde_json::from_slice(&output.stdout).context("Read source video format")?;
-    video
-        .streams
-        .into_iter()
-        .next()
-        .context("No video stream in the source")
+    let duration = probe
+        .format
+        .and_then(|format| format.duration?.parse::<f64>().ok())
+        .filter(|duration| duration.is_finite() && *duration > 0.)
+        .context("Source has no usable video duration")?;
+    let mut video = None;
+    let mut audio = Vec::new();
+    for stream in probe.streams {
+        if stream.codec_type == "video"
+            && stream
+                .disposition
+                .as_ref()
+                .is_none_or(|item| item.attached_pic == 0)
+        {
+            if video.is_none() {
+                video = Some(stream);
+            }
+        } else if stream.codec_type == "audio" {
+            audio.push(stream.codec_name.unwrap_or_default());
+        }
+    }
+    let video = video.context("No video stream in the source")?;
+    let width = video
+        .width
+        .filter(|width| *width > 0)
+        .context("No source video width")?;
+    let height = video
+        .height
+        .filter(|height| *height > 0)
+        .context("No source video height")?;
+    Ok(Media {
+        width,
+        height,
+        duration,
+        video,
+        audio,
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Crop {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Quality {
+    Compact,
+    #[default]
+    Standard,
+    High,
+}
+
+impl Quality {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Compact => "Compact",
+            Self::Standard => "Standard",
+            Self::High => "High",
+        }
+    }
+
+    fn crf(self, base: u8) -> String {
+        match self {
+            Self::Compact => base + 5,
+            Self::Standard => base,
+            Self::High => base - 5,
+        }
+        .to_string()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct Edits {
+    pub start: f64,
+    pub end: Option<f64>,
+    pub crop: Option<Crop>,
+    /// Scales proportionally. The encoder may pad one pixel at the right or bottom.
+    pub width: Option<u32>,
+    pub fps: Option<u32>,
+    pub quality: Quality,
+    pub remove_audio: bool,
+    pub stream_copy: bool,
+}
+
+impl Edits {
+    pub fn duration(self, source: &Media) -> Result<f64> {
+        let end = self.end.unwrap_or(source.duration);
+        ensure!(
+            self.start.is_finite()
+                && end.is_finite()
+                && self.start >= 0.
+                && end > self.start
+                && end <= source.duration + 0.001,
+            "Choose a start and end within the source duration"
+        );
+        if let Some(crop) = self.crop {
+            ensure!(
+                crop.width > 0
+                    && crop.height > 0
+                    && crop
+                        .x
+                        .checked_add(crop.width)
+                        .is_some_and(|edge| edge <= source.width)
+                    && crop
+                        .y
+                        .checked_add(crop.height)
+                        .is_some_and(|edge| edge <= source.height),
+                "Crop must stay within the source frame"
+            );
+        }
+        ensure!(
+            self.width.is_none_or(|width| (2..=8192).contains(&width)),
+            "Width must be 2–8192 pixels"
+        );
+        ensure!(
+            self.fps.is_none_or(|fps| (1..=120).contains(&fps)),
+            "Frame rate must be 1–120 fps"
+        );
+        Ok(end - self.start)
+    }
+
+    pub fn check_copy(self, media: &Media, preset: Preset) -> Result<()> {
+        ensure!(
+            self.start == 0.
+                && self.end.is_none()
+                && self.crop.is_none()
+                && self.width.is_none()
+                && self.fps.is_none()
+                && self.quality == Quality::Standard,
+            "Frame-accurate cuts and video edits require re-encoding"
+        );
+        let video = match preset {
+            Preset::Compatible => "h264",
+            Preset::Hevc | Preset::Hevc10 => "hevc",
+            Preset::Vp9Web => "vp9",
+            Preset::Av1Web | Preset::Av1Web10 | Preset::Av1Mp4 => "av1",
+            Preset::ProRes => "prores",
+            Preset::Lossless => "ffv1",
+        };
+        let format = preset.format();
+        let audio = format.audio.strip_prefix("lib").unwrap_or(format.audio);
+        ensure!(
+            media.video.codec_name.as_deref() == Some(video)
+                && (preset == Preset::Lossless
+                    || media.video.pix_fmt.as_deref() == Some(format.pixel_format))
+                && (self.remove_audio || media.audio.iter().all(|codec| codec == audio)),
+            "The source streams do not match this destination preset"
+        );
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+pub struct Control {
+    state: std::sync::atomic::AtomicU8,
+    position_us: std::sync::atomic::AtomicU64,
+}
+
+impl Control {
+    pub fn cancel(&self) {
+        let _ = self
+            .state
+            .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire);
+    }
+
+    pub fn position(&self) -> f64 {
+        self.position_us.load(Ordering::Acquire) as f64 / 1_000_000.
+    }
+
+    fn check(&self) -> Result<()> {
+        if self.state.load(Ordering::Acquire) == 1 {
+            return Err(Cancelled.into());
+        }
+        Ok(())
+    }
+
+    fn publish(&self) -> Result<()> {
+        self.state
+            .compare_exchange(0, 2, Ordering::AcqRel, Ordering::Acquire)
+            .map(|_| ())
+            .map_err(|_| Cancelled.into())
+    }
+}
+
+#[derive(Debug)]
+pub struct Cancelled;
+
+impl std::fmt::Display for Cancelled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Export cancelled")
+    }
+}
+
+impl std::error::Error for Cancelled {}
+
+fn run(command: &mut Command, control: &Control, directory: &Path) -> Result<()> {
+    control.check()?;
+    let log = directory.join("ffmpeg.log");
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(std::fs::File::create(&log)?)
+        .spawn()
+        .with_context(|| format!("Launch {}", command.get_program().to_string_lossy()))?;
+    let output = child.stdout.take().context("No FFmpeg progress pipe")?;
+    let status = std::thread::scope(|scope| -> Result<_> {
+        scope.spawn(|| {
+            for line in BufReader::new(output)
+                .lines()
+                .map_while(std::io::Result::ok)
+            {
+                if let Some(value) = line.strip_prefix("out_time_us=")
+                    && let Ok(position) = value.parse::<u64>()
+                {
+                    control.position_us.fetch_max(position, Ordering::AcqRel);
+                }
+            }
+        });
+        loop {
+            let status = (|| {
+                control.check()?;
+                Ok::<_, anyhow::Error>(child.try_wait()?)
+            })();
+            match status {
+                Ok(Some(status)) => return Ok(status),
+                Ok(None) => std::thread::sleep(Duration::from_millis(40)),
+                Err(error) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(error);
+                }
+            }
+        }
+    })?;
+    if !status.success() {
+        let mut detail = Vec::new();
+        std::fs::File::open(log)?
+            .take(8192)
+            .read_to_end(&mut detail)?;
+        bail!("Export failed. {}", String::from_utf8_lossy(&detail).trim());
+    }
+    Ok(())
 }
 
 pub fn transcode(
@@ -306,17 +564,29 @@ pub fn transcode(
     preset: Preset,
     capabilities: &Capabilities,
 ) -> Result<()> {
-    ensure!(source.is_file(), "Choose an existing recording");
+    render(
+        source,
+        destination,
+        preset,
+        Edits::default(),
+        capabilities,
+        &Control::default(),
+    )
+}
+
+pub fn render(
+    source: &Path,
+    destination: &Path,
+    preset: Preset,
+    edits: Edits,
+    capabilities: &Capabilities,
+    control: &Control,
+) -> Result<()> {
+    control.check()?;
     ensure!(!destination.try_exists()?, "Destination already exists");
     let format = preset.format();
-    let input = video_format(source)?;
-    ensure!(
-        !matches!(
-            input.color_transfer.as_deref(),
-            Some("smpte2084" | "arib-std-b67")
-        ),
-        "HDR export requires a verified tone-mapping path"
-    );
+    let input = inspect(source)?;
+    let duration = edits.duration(&input)?;
     ensure!(
         destination
             .extension()
@@ -333,52 +603,121 @@ pub fn transcode(
         .prefix(".snapctl-export-")
         .tempdir_in(parent)?;
     let output = stage.path().join("export").with_extension(format.extension);
-    let video = capabilities.encoder(preset)?;
-    let pixel_format = if preset == Preset::Lossless {
+    let mut ffmpeg = Command::new(&capabilities.ffmpeg);
+    ffmpeg.args([
+        "-nostdin",
+        "-v",
+        "error",
+        "-xerror",
+        "-progress",
+        "pipe:1",
+        "-nostats",
+        "-protocol_whitelist",
+        "file,pipe",
+    ]);
+    if edits.start > 0. {
+        ffmpeg.args(["-ss", &format!("{:.6}", edits.start)]);
+    }
+    ffmpeg.arg("-i").arg(source).args([
+        "-map",
+        "0:V:0",
+        "-map_metadata",
+        "-1",
+        "-map_chapters",
+        "-1",
+    ]);
+    if !edits.remove_audio {
+        ffmpeg.args(["-map", "0:a?"]);
+    }
+    if edits.end.is_some() {
+        ffmpeg.args(["-t", &format!("{duration:.6}")]);
+    }
+    if edits.stream_copy {
+        edits.check_copy(&input, preset)?;
         ensure!(
-            capabilities.pixel_formats[video].contains(&input.pix_fmt),
-            "FFV1 cannot preserve the source's {} pixel format",
-            input.pix_fmt
+            capabilities.muxers.contains(format.muxer),
+            "FFmpeg has no {} muxer",
+            format.muxer
         );
-        &input.pix_fmt
+        ffmpeg.args(["-c", "copy"]);
+        if matches!(preset, Preset::Hevc | Preset::Hevc10) {
+            ffmpeg.args(["-tag:v", "hvc1"]);
+        }
+    } else {
+        encoding(&mut ffmpeg, preset, edits, &input.video, capabilities)?;
+    }
+    if format.muxer == "mp4" {
+        ffmpeg.args(["-movflags", "+faststart"]);
+    }
+    run(
+        ffmpeg.args(["-f", format.muxer]).arg(&output),
+        control,
+        stage.path(),
+    )?;
+    publish(&output, destination, control)
+}
+
+fn publish(output: &Path, destination: &Path, control: &Control) -> Result<()> {
+    let completed = std::fs::File::open(output).context("Open completed export")?;
+    ensure!(completed.metadata()?.len() > 0, "The export is empty");
+    completed.sync_all()?;
+    control.publish()?;
+    std::fs::hard_link(output, destination).context("Publish export without replacing a file")
+}
+
+fn encoding(
+    ffmpeg: &mut Command,
+    preset: Preset,
+    edits: Edits,
+    input: &Stream,
+    caps: &Capabilities,
+) -> Result<()> {
+    ensure!(
+        !matches!(
+            input.color_transfer.as_deref(),
+            Some("smpte2084" | "arib-std-b67")
+        ),
+        "HDR export requires a verified tone-mapping path"
+    );
+    let format = preset.format();
+    let video = caps.encoder(preset)?;
+    let pixel_format = if preset == Preset::Lossless {
+        let source_format = input
+            .pix_fmt
+            .as_deref()
+            .context("Unknown source pixel format")?;
+        ensure!(
+            caps.pixel_formats[video].contains(source_format),
+            "FFV1 cannot preserve the source's {source_format} pixel format"
+        );
+        source_format
     } else {
         format.pixel_format
     };
-    let mut ffmpeg = Command::new(&capabilities.ffmpeg);
-    ffmpeg
-        .args([
-            "-nostdin",
-            "-v",
-            "error",
-            "-xerror",
-            "-protocol_whitelist",
-            "file,pipe",
-            "-i",
-        ])
-        .arg(source)
-        .args([
-            "-map",
-            "0:V:0",
-            "-map",
-            "0:a?",
-            "-c:v",
-            video,
-            "-pix_fmt",
-            pixel_format,
-            "-c:a",
-            format.audio,
-            "-map_metadata",
-            "-1",
-            "-map_chapters",
-            "-1",
-        ]);
+    ffmpeg.args(["-c:v", video, "-pix_fmt", pixel_format]);
+    let mut filters = Vec::new();
+    if let Some(crop) = edits.crop {
+        filters.push(format!(
+            "crop={}:{}:{}:{}:exact=1",
+            crop.width, crop.height, crop.x, crop.y
+        ));
+    }
+    if let Some(width) = edits.width {
+        filters.push(format!("scale={width}:-1:flags=lanczos"));
+    }
+    if let Some(fps) = edits.fps {
+        filters.push(format!("fps={fps}"));
+    }
     if preset != Preset::Lossless {
-        ffmpeg.args(["-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2"]);
+        filters.push("pad=ceil(iw/2)*2:ceil(ih/2)*2".into());
+    }
+    if !filters.is_empty() {
+        ffmpeg.args(["-vf", &filters.join(",")]);
     }
     for (flag, value) in [
-        ("-colorspace", input.color_space),
-        ("-color_trc", input.color_transfer),
-        ("-color_primaries", input.color_primaries),
+        ("-colorspace", &input.color_space),
+        ("-color_trc", &input.color_transfer),
+        ("-color_primaries", &input.color_primaries),
     ] {
         let value = value
             .as_deref()
@@ -387,26 +726,79 @@ pub fn transcode(
             ffmpeg.args([flag, value]);
         }
     }
+    let quality = edits.quality;
+    let crf = quality.crf(match video {
+        "libx264" => 22,
+        "libx265" => 25,
+        _ => 32,
+    });
     let tuning: &[&str] = match video {
-        "libx264" => &["-preset", "fast", "-crf", "22"],
-        "libx265" => &["-preset", "fast", "-crf", "25", "-tag:v", "hvc1"],
-        "libvpx-vp9" => &["-crf", "32", "-b:v", "0", "-row-mt", "1"],
-        "libsvtav1" => &["-crf", "32", "-preset", "8"],
-        "libaom-av1" => &["-crf", "32", "-b:v", "0", "-cpu-used", "6"],
-        "prores_ks" => &["-profile:v", "2"],
+        "libx264" => &["-preset", "fast", "-crf", &crf],
+        "libx265" => &["-preset", "fast", "-crf", &crf, "-tag:v", "hvc1"],
+        "libvpx-vp9" => &["-crf", &crf, "-b:v", "0", "-row-mt", "1"],
+        "libsvtav1" => &["-crf", &crf, "-preset", "8"],
+        "libaom-av1" => &["-crf", &crf, "-b:v", "0", "-cpu-used", "6"],
+        "prores_ks" => &[
+            "-profile:v",
+            match quality {
+                Quality::Compact => "1",
+                Quality::Standard => "2",
+                Quality::High => "3",
+            },
+        ],
         "ffv1" => &["-level", "3"],
         _ => unreachable!("unregistered encoder"),
     };
     ffmpeg.args(tuning);
-    if format.audio == "aac" || format.audio == "libopus" {
-        ffmpeg.args(["-b:a", "128k"]);
+    if !edits.remove_audio {
+        ffmpeg.args(["-c:a", format.audio]);
+        if matches!(format.audio, "aac" | "libopus") {
+            ffmpeg.args(["-b:a", "128k"]);
+        }
     }
-    if format.muxer == "mp4" {
-        ffmpeg.args(["-movflags", "+faststart"]);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires FFmpeg"]
+    fn cancel_interrupts_a_running_export_process() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let control = Control::default();
+        let mut command = Command::new(executable("ffmpeg"));
+        command.args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-progress",
+            "pipe:1",
+            "-f",
+            "lavfi",
+            "-re",
+            "-i",
+            "testsrc2=size=320x180:rate=10",
+            "-t",
+            "30",
+            "-f",
+            "null",
+            "-",
+        ]);
+        std::thread::scope(|scope| {
+            let process = scope.spawn(|| run(&mut command, &control, directory.path()));
+            let start = std::time::Instant::now();
+            while control.position() == 0. && start.elapsed() < Duration::from_secs(6) {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            control.cancel();
+            assert!(process.join().unwrap().unwrap_err().is::<Cancelled>());
+            assert!(
+                control.position() > 0.,
+                "No progress from the running process"
+            );
+        });
+        Ok(())
     }
-    invoke(ffmpeg.args(["-f", format.muxer]).arg(&output))?;
-    let completed = std::fs::File::open(&output).context("Open completed export")?;
-    ensure!(completed.metadata()?.len() > 0, "The export is empty");
-    completed.sync_all()?;
-    std::fs::hard_link(&output, destination).context("Publish export without replacing a file")
 }

@@ -1,12 +1,8 @@
 use anyhow::{Result, ensure};
-use snapctl_capture::export::{self, Capabilities, Preset};
+use snapctl_capture::export::{self, Capabilities, Control, Crop, Edits, Preset, Quality};
 use std::process::Command;
 
-#[test]
-#[ignore = "requires FFmpeg and FFprobe with the desktop export encoders"]
-fn destination_presets_decode_with_two_audio_tracks() -> Result<()> {
-    let folder = tempfile::tempdir()?;
-    let source = folder.path().join("source.mkv");
+fn fixture(source: &std::path::Path) -> Result<()> {
     let status = Command::new("ffmpeg")
         .args([
             "-nostdin",
@@ -37,9 +33,18 @@ fn destination_presets_decode_with_two_audio_tracks() -> Result<()> {
             "-c:a",
             "pcm_s16le",
         ])
-        .arg(&source)
+        .arg(source)
         .status()?;
     ensure!(status.success(), "Could not generate the export fixture");
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires FFmpeg and FFprobe with the desktop export encoders"]
+fn destination_presets_decode_with_two_audio_tracks() -> Result<()> {
+    let folder = tempfile::tempdir()?;
+    let source = folder.path().join("source.mkv");
+    fixture(&source)?;
     let capabilities = Capabilities::discover()?;
     for (index, (preset, video, audio, pixel_format)) in [
         (Preset::Compatible, "h264", "aac", "yuv420p"),
@@ -90,5 +95,107 @@ fn destination_presets_decode_with_two_audio_tracks() -> Result<()> {
         println!("{preset:?} decoded 20 frames and 2 {audio} tracks");
     }
     assert!(source.is_file());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires FFmpeg and FFprobe"]
+fn cut_crop_resize_mute_and_copy_preserve_the_master() -> Result<()> {
+    let folder = tempfile::tempdir()?;
+    let source = folder.path().join("source.mkv");
+    fixture(&source)?;
+    let master = std::fs::read(&source)?;
+    let caps = Capabilities::discover()?;
+    let edited = folder.path().join("edited.mp4");
+    export::render(
+        &source,
+        &edited,
+        Preset::Compatible,
+        Edits {
+            start: 0.5,
+            end: Some(1.5),
+            crop: Some(Crop {
+                x: 20,
+                y: 30,
+                width: 220,
+                height: 132,
+            }),
+            width: Some(160),
+            fps: Some(5),
+            quality: Quality::High,
+            remove_audio: true,
+            ..Default::default()
+        },
+        &caps,
+        &Control::default(),
+    )?;
+    let media = export::inspect(&edited)?;
+    assert_eq!((media.width, media.height), (160, 96));
+    assert!((media.duration - 1.).abs() <= 0.01, "{}", media.duration);
+    let copied = folder.path().join("copied.mp4");
+    export::render(
+        &edited,
+        &copied,
+        Preset::Compatible,
+        Edits {
+            stream_copy: true,
+            ..Default::default()
+        },
+        &caps,
+        &Control::default(),
+    )?;
+    let packets = |path| -> Result<String> {
+        let out = Command::new("ffprobe")
+            .args([
+                "-v",
+                "error",
+                "-show_entries",
+                "packet=data_hash",
+                "-show_data_hash",
+                "md5",
+                "-of",
+                "csv=p=0",
+            ])
+            .arg(path)
+            .output()?;
+        ensure!(out.status.success(), "Verify export packets");
+        Ok(String::from_utf8(out.stdout)?)
+    };
+    let reference = packets(&edited)?;
+    assert_eq!(reference.lines().count(), 5);
+    assert_eq!(reference, packets(&copied)?);
+    let bad = folder.path().join("bad.mp4");
+    assert!(
+        export::render(
+            &edited,
+            &bad,
+            Preset::Compatible,
+            Edits {
+                start: 0.2,
+                stream_copy: true,
+                ..Default::default()
+            },
+            &caps,
+            &Control::default()
+        )
+        .is_err()
+    );
+    assert!(!bad.exists());
+    let cancelled = Control::default();
+    cancelled.cancel();
+    assert!(
+        export::render(
+            &source,
+            &bad,
+            Preset::Compatible,
+            Edits::default(),
+            &caps,
+            &cancelled
+        )
+        .unwrap_err()
+        .is::<export::Cancelled>()
+    );
+    assert!(!bad.exists());
+    assert_eq!(std::fs::read(&source)?, master);
     Ok(())
 }
