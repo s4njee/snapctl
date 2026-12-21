@@ -608,6 +608,10 @@ impl CaptureBar {
             self.previous = self.choices;
             let req = self.choices.request();
             self.busy = true;
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            if req.seconds.is_some() {
+                cx.defer(|app| crate::export_queue::recording(true, app));
+            }
             window.focus(&self.root, cx);
             self.message = Some(Notice::Info(
                 if req.seconds.is_some() {
@@ -890,6 +894,10 @@ impl CaptureBar {
                             return;
                         }
                         cx.defer(crate::show);
+                    }
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    if req.seconds.is_some() {
+                        cx.defer(|app| crate::export_queue::recording(false, app));
                     }
                     bar.message = Some(match result {
                         #[cfg(target_os = "macos")]

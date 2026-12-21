@@ -1,3 +1,4 @@
+use crate::export_queue::{self, Output};
 use crate::theme::{self, Palette};
 use anyhow::{Context as _, Result};
 use gpui::{
@@ -5,13 +6,12 @@ use gpui::{
     Stateful, Window, WindowBounds, WindowOptions, div, img, prelude::*, px, size,
 };
 use snapctl_capture::export::{
-    self, Capabilities, Control, Crop, Edits, Media, Preset, Quality,
+    self, Capabilities, Crop, Edits, Media, Preset, Quality,
     animation::{self, Avif, Dither, Gif, Repeat},
 };
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
 };
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -20,12 +20,6 @@ enum Destination {
     Video,
     Gif,
     Avif,
-}
-
-enum Output {
-    Video(Preset),
-    Gif(Gif),
-    Avif(Avif),
 }
 
 struct Preview {
@@ -50,9 +44,6 @@ struct Panel {
     remove_audio: bool,
     stream_copy: bool,
     working: bool,
-    control: Option<Arc<Control>>,
-    progress: Option<f64>,
-    last_destination: Option<PathBuf>,
     notice: Option<String>,
 }
 
@@ -90,13 +81,6 @@ pub fn open(source: PathBuf, cx: &mut App) {
             cx.new(|cx| {
                 let focus = cx.focus_handle();
                 window.focus(&focus, cx);
-                let handle: gpui::WeakEntity<Panel> = cx.weak_entity();
-                window.on_window_should_close(cx, move |_, cx| {
-                    if let Some(panel) = handle.upgrade() {
-                        panel.read(cx).cancel();
-                    }
-                    true
-                });
                 let inspect = source.clone();
                 let worker = cx.background_executor().spawn(async move {
                     Ok::<_, anyhow::Error>((Capabilities::discover()?, export::inspect(&inspect)?))
@@ -131,9 +115,6 @@ pub fn open(source: PathBuf, cx: &mut App) {
                     remove_audio: false,
                     stream_copy: false,
                     working: false,
-                    control: None,
-                    progress: None,
-                    last_destination: None,
                     notice: None,
                 }
             })
@@ -181,21 +162,7 @@ impl Panel {
         })
     }
 
-    fn cancel(&self) {
-        if let Some(control) = &self.control {
-            control.cancel();
-        }
-    }
-
     fn start(&mut self, cx: &mut Context<Self>) {
-        self.start_to(None, cx);
-    }
-
-    fn retry(&mut self, cx: &mut Context<Self>) {
-        self.start_to(self.last_destination.clone(), cx);
-    }
-
-    fn start_to(&mut self, retry: Option<PathBuf>, cx: &mut Context<Self>) {
         let (Some(capabilities), Some(media)) = (self.capabilities.clone(), self.media.as_ref())
         else {
             return;
@@ -242,113 +209,34 @@ impl Panel {
         };
         self.working = true;
         self.notice = None;
-        self.progress = None;
-        self.last_destination = None;
         let source = self.source.clone();
-        let picker = retry.is_none().then(|| {
-            let parent = source.parent().unwrap_or(Path::new("."));
-            let stem = source
-                .file_stem()
-                .and_then(|name| name.to_str())
-                .unwrap_or("Snapctl");
-            let extension = match kind {
-                Destination::Video => preset.extension(),
-                Destination::Gif => "gif",
-                Destination::Avif => "avif",
-            };
-            let suggestion = format!("{stem}-export.{extension}");
-            cx.prompt_for_new_path(parent, Some(&suggestion))
-        });
+        let parent = source.parent().unwrap_or(Path::new("."));
+        let stem = source
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .unwrap_or("Snapctl");
+        let extension = match kind {
+            Destination::Video => preset.extension(),
+            Destination::Gif => "gif",
+            Destination::Avif => "avif",
+        };
+        let suggestion = format!("{stem}-export.{extension}");
+        let picker = cx.prompt_for_new_path(parent, Some(&suggestion));
         cx.spawn(async move |panel, cx| {
-            let mut attempted = None;
-            let result = async {
-                let destination = match picker {
-                    Some(picker) => picker.await??,
-                    None => retry,
-                };
-                let Some(destination) = destination else {
-                    return Ok(None);
-                };
-                attempted = Some(destination.clone());
-                let control = Arc::new(Control::default());
-                let _ = panel.update(cx, |panel, cx| {
-                    panel.control = Some(control.clone());
-                    panel.progress = Some(0.);
-                    cx.notify();
-                });
-                let progress = control.clone();
-                let source = source.clone();
-                let worker = cx.background_executor().spawn(async move {
-                    match output {
-                        Output::Video(preset) => export::render(
-                            &source,
-                            &destination,
-                            preset,
-                            edits,
-                            &capabilities,
-                            &control,
-                        )?,
-                        Output::Gif(gif) => animation::render_gif(
-                            &source,
-                            &destination,
-                            edits,
-                            gif,
-                            &capabilities,
-                            &control,
-                        )?,
-                        Output::Avif(avif) => animation::render_avif(
-                            &source,
-                            &destination,
-                            edits,
-                            avif,
-                            &capabilities,
-                            &control,
-                        )?,
-                    }
-                    Ok::<_, anyhow::Error>(Some(destination))
-                });
-                let view = panel.clone();
-                let reporting = cx.spawn(async move |cx| {
-                    loop {
-                        cx.background_executor()
-                            .timer(Duration::from_millis(100))
-                            .await;
-                        if !view
-                            .update(cx, |panel, cx| {
-                                if !panel
-                                    .control
-                                    .as_ref()
-                                    .is_some_and(|active| Arc::ptr_eq(active, &progress))
-                                {
-                                    return false;
-                                }
-                                panel.progress =
-                                    Some((progress.position() / duration).clamp(0., 0.99));
-                                cx.notify();
-                                true
-                            })
-                            .unwrap_or(false)
-                        {
-                            break;
-                        }
-                    }
-                });
-                let completed = worker.await;
-                drop(reporting);
-                completed
-            }
-            .await;
+            let result = match picker.await {
+                Ok(Ok(Some(destination))) => cx.update(|app| {
+                    export_queue::enqueue(source, destination, output, edits, duration, app)
+                        .map(|()| Some("Export queued".to_owned()))
+                }),
+                Ok(Ok(None)) => Ok(None),
+                Ok(Err(error)) => Err(error),
+                Err(error) => Err(error.into()),
+            };
             let _ = panel.update(cx, |panel, cx| {
                 panel.working = false;
-                panel.control = None;
-                panel.progress = None;
                 panel.notice = match result {
-                    Ok(Some(path)) => Some(format!("Exported {}", path.display())),
-                    Ok(None) => None,
-                    Err(error) => {
-                        panel.last_destination = attempted;
-                        Some(error.to_string())
-                    }
+                    Ok(notice) => notice,
+                    Err(error) => Some(format!("{error:#}")),
                 };
                 cx.notify();
             });
@@ -564,7 +452,6 @@ impl Panel {
                             cx,
                             move |panel, cx| {
                                 panel.destination = destination;
-                                panel.last_destination = None;
                                 panel.preview = None;
                                 cx.notify();
                             },
@@ -786,12 +673,9 @@ impl Render for Panel {
             .gap_3()
             .bg(palette.app)
             .text_color(palette.text)
-            .on_key_down(cx.listener(|panel, event: &KeyDownEvent, window, cx| {
+            .on_key_down(cx.listener(|_, event: &KeyDownEvent, window, cx| {
                 match event.keystroke.key.as_str() {
-                    "escape" => {
-                        panel.cancel();
-                        window.remove_window();
-                    }
+                    "escape" => window.remove_window(),
                     "tab" if event.keystroke.modifiers.shift => window.focus_prev(cx),
                     "tab" => window.focus_next(cx),
                     _ => return,
@@ -851,54 +735,28 @@ impl Render for Panel {
                 }))
             })
             .when_some(self.notice.clone(), |window, notice| window.child(notice))
-            .when_some(self.progress, |panel, progress| {
-                panel.child(
-                    div()
-                        .id("export-progress")
-                        .role(Role::Status)
-                        .child(format!("Exporting… {:.0}%", progress * 100.))
-                        .child(
-                            div().h(px(3.)).bg(palette.elevated).child(
-                                div()
-                                    .h_full()
-                                    .w(gpui::relative(progress as f32))
-                                    .bg(palette.accent),
-                            ),
-                        ),
-                )
-            })
             .child(
                 div()
                     .flex()
                     .gap_2()
                     .child(button(
                         "export",
-                        div().child("Export…"),
+                        div().child("Queue Export…"),
                         enabled,
                         false,
                         cx,
                         Panel::start,
                     ))
-                    .when(self.control.is_some(), |row| {
-                        row.child(button(
-                            "export-cancel",
-                            div().child("Cancel"),
-                            true,
-                            false,
-                            cx,
-                            |panel, _| panel.cancel(),
-                        ))
-                    })
-                    .when(self.last_destination.is_some(), |row| {
-                        row.child(button(
-                            "export-retry",
-                            div().child("Retry"),
-                            enabled,
-                            false,
-                            cx,
-                            Panel::retry,
-                        ))
-                    }),
+                    .child(button(
+                        "export-queue",
+                        div().child("Export Queue"),
+                        true,
+                        false,
+                        cx,
+                        |_, cx| {
+                            cx.defer(export_queue::open);
+                        },
+                    )),
             )
     }
 }

@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub enum Preset {
     Compatible,
     Hevc,
@@ -481,6 +481,7 @@ impl Edits {
 pub struct Control {
     state: std::sync::atomic::AtomicU8,
     position_us: std::sync::atomic::AtomicU64,
+    paused: std::sync::atomic::AtomicBool,
 }
 
 impl Control {
@@ -488,6 +489,10 @@ impl Control {
         let _ = self
             .state
             .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire);
+    }
+
+    pub fn set_paused(&self, paused: bool) {
+        self.paused.store(paused, Ordering::Release);
     }
 
     pub fn position(&self) -> f64 {
@@ -522,6 +527,10 @@ impl std::error::Error for Cancelled {}
 
 fn run(command: &mut Command, control: &Control, directory: &Path) -> Result<()> {
     control.check()?;
+    while control.paused.load(Ordering::Acquire) {
+        std::thread::sleep(Duration::from_millis(40));
+        control.check()?;
+    }
     let log = directory.join("ffmpeg.log");
     let mut child = command
         .stdout(Stdio::piped())
@@ -542,10 +551,25 @@ fn run(command: &mut Command, control: &Control, directory: &Path) -> Result<()>
                 }
             }
         });
+        #[cfg(unix)]
+        let mut paused = false;
         loop {
             let status = (|| {
                 control.check()?;
-                Ok::<_, anyhow::Error>(child.try_wait()?)
+                let status = child.try_wait()?;
+                #[cfg(unix)]
+                if status.is_none() {
+                    let pause = control.paused.load(Ordering::Acquire);
+                    if pause != paused {
+                        let signal = if pause { libc::SIGSTOP } else { libc::SIGCONT };
+                        // The child is owned by this worker and has not been reaped.
+                        let sent = unsafe { libc::kill(child.id() as libc::pid_t, signal) };
+                        if sent == 0 {
+                            paused = pause;
+                        }
+                    }
+                }
+                Ok::<_, anyhow::Error>(status)
             })();
             match status {
                 Ok(Some(status)) => return Ok(status),
@@ -791,7 +815,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires FFmpeg"]
-    fn cancel_interrupts_a_running_export_process() -> Result<()> {
+    fn a_running_export_pauses_resumes_and_cancels() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let control = Control::default();
         let mut command = Command::new(executable("ffmpeg"));
@@ -817,6 +841,24 @@ mod tests {
             let start = std::time::Instant::now();
             while control.position() == 0. && start.elapsed() < Duration::from_secs(6) {
                 std::thread::sleep(Duration::from_millis(25));
+            }
+            #[cfg(unix)]
+            {
+                control.set_paused(true);
+                std::thread::sleep(Duration::from_millis(150));
+                let stopped_at = control.position();
+                std::thread::sleep(Duration::from_millis(700));
+                assert_eq!(
+                    control.position(),
+                    stopped_at,
+                    "FFmpeg advanced while paused"
+                );
+                control.set_paused(false);
+                let start = std::time::Instant::now();
+                while control.position() <= stopped_at && start.elapsed() < Duration::from_secs(6) {
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                assert!(control.position() > stopped_at, "FFmpeg did not resume");
             }
             control.cancel();
             assert!(process.join().unwrap().unwrap_err().is::<Cancelled>());

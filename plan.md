@@ -191,7 +191,7 @@ On the M1 Max, the ScreenCaptureKit-to-VideoToolbox pipeline reported actual har
 - [x] **E10.2** As a user, I can trim a recording, crop, resize, change frame rate, adjust quality and remove audio. Remux compatible streams without quality loss. Explain when accurate cuts or effects require re-encoding. Show progress, cancel and retry without altering the master.
 - [x] **E10.3** As a user sharing a short demonstration, I can export a selected range as an animated GIF. Preview width, fps, loop count, estimated size and dithering. Generate a palette from the trimmed clip and verify timing with a decoder.
 - [x] **E10.4** As a user, I can export the same range as an [animated AVIF sequence](https://github.com/AOMediaCodec/libavif/wiki/Sequences) with quality, speed, timing and loop controls. Distinguish still AVIF from animated AVIF in the picker. Preview actual decoded frames and flag viewers that may show only the first frame.
-- [ ] **E10.5** As a user, I can queue multiple exports while keeping the original. Pause or throttle jobs when recording starts. Cancel removes partial outputs only. A failed export can be retried after restart.
+- [x] **E10.5** As a user, I can queue multiple exports while keeping the original. Pause or throttle jobs when recording starts. Cancel removes partial outputs only. A failed export can be retried after restart.
 
 The Linux and Apple Silicon export matrix decoded all nine video presets from the same two-second fixture, each with 20 frames and two audio tracks. The 10-bit HEVC and AV1 outputs decoded as yuv420p10le. FFV1 preserved the fixture’s decoded pixel format. Unsupported muxers, encoders, and pixel formats show a reason in the preset list.
 
@@ -200,6 +200,8 @@ The export edit test trimmed a generated clip to one second, cropped and resized
 Decoder checks for GIF found 20 distinct frames at 320 × 180 over two seconds. The fixture used Bayer dithering and metadata for two repeats after the first play.
 
 Animated AVIF decoded with 20 frames at 320 × 180 and 100 ms per frame. Libavif confirmed the two extra plays. The preview decoded eight frames from an encoded sample using the selected settings.
+
+The export queue persists job recipes and destinations across restart. An interrupted job remains eligible for retry. The process test confirmed progress stopped during capture, resumed, and then cancelled. Queue and destination tests preserve source bytes and existing files.
 
 | Use | Planned formats | Acceptance rule |
 |---|---|---|

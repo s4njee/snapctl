@@ -4,6 +4,8 @@ mod appearance;
 mod audio_settings;
 mod bar;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+mod export_queue;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod export_window;
 #[cfg(target_os = "linux")]
 mod history;
@@ -80,6 +82,11 @@ fn main() {
     app.on_reopen(show);
     app.run(move |cx| {
         theme::install(cx);
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        export_queue::install(
+            cx,
+            !smoke && argument.as_deref() != Some("--menu-smoke-test"),
+        );
         #[cfg(target_os = "macos")]
         cx.set_global(mac_settings::Settings::load());
         #[cfg(target_os = "linux")]

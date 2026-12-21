@@ -17,6 +17,7 @@ enum Command {
     MicrophoneAccess,
     Settings,
     Export,
+    ExportQueue,
     Quit,
 }
 
@@ -29,6 +30,7 @@ const ITEMS: &[(&str, Command)] = &[
     ("Microphone Access…", Command::MicrophoneAccess),
     ("Recording Settings…", Command::Settings),
     ("Export Recording…", Command::Export),
+    ("Export Queue", Command::ExportQueue),
     ("Quit Snapctl", Command::Quit),
 ];
 
@@ -130,6 +132,7 @@ fn dispatch(command: Command, cx: &mut App) {
         Command::Open => crate::show(cx),
         Command::Settings => crate::mac_settings::open(cx),
         Command::Export => crate::export_window::pick_source(cx),
+        Command::ExportQueue => crate::export_queue::open(cx),
         Command::MicrophoneAccess => {
             crate::show(cx);
             if let Some(bar) = get_bar(cx) {
