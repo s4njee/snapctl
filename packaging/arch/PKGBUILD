@@ -1,0 +1,26 @@
+pkgname=snapctl-recorder
+pkgver=${SNAPCTL_ARCH_VERSION:-0.1.0}
+pkgrel=1
+pkgdesc='Screenshot and screen recording app'
+arch=('x86_64')
+url='https://github.com/s4njee/snapctl'
+license=('custom')
+depends=('fontconfig' 'libx11' 'libxkbcommon' 'libxkbcommon-x11' 'vulkan-icd-loader'
+         'gstreamer' 'gst-plugins-base' 'gst-plugins-good' 'gst-plugins-ugly'
+         'gst-plugin-pipewire' 'xdg-desktop-portal')
+optdepends=('pipewire-pulse: microphone and system audio on PipeWire'
+            'pulseaudio: microphone and system audio on PulseAudio'
+            'gst-plugin-va: VA-API hardware recording'
+            'gst-plugins-bad: additional recording codecs'
+            'ffmpeg: export, previews and decoder verification')
+options=('!debug' '!strip')
+
+package() {
+    local stage=${SNAPCTL_ARCH_STAGE:?Run scripts/package-linux.sh first}
+    install -Dm755 "$stage/snapctl-recorder" "$pkgdir/usr/bin/snapctl-recorder"
+    install -Dm644 "$stage/io.github.s4njee.snapctl.desktop" \
+        "$pkgdir/usr/share/applications/io.github.s4njee.snapctl.desktop"
+    install -Dm644 "$stage/release-inventory.json" "$pkgdir/usr/share/doc/$pkgname/release-inventory.json"
+    install -d "$pkgdir/usr/share/licenses"
+    cp -r "$stage/notices" "$pkgdir/usr/share/licenses/$pkgname"
+}

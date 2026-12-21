@@ -8,14 +8,19 @@ if [[ $(uname -s) != Darwin ]]; then
 fi
 
 cd "$(dirname "$0")/.."
-app=${1:-${CARGO_TARGET_DIR:-target}/debug/Snapctl.app}
+profile=${SNAPCTL_BUILD_PROFILE:-dev}
+build_dir=debug
+if [[ $profile == release ]]; then
+    build_dir=release
+fi
+app=${1:-${CARGO_TARGET_DIR:-target}/$build_dir/Snapctl.app}
 if [[ $app != *.app ]]; then
     echo 'Pass the path for a development .app bundle.' >&2
     exit 1
 fi
 messages=$(mktemp)
 trap 'rm -f "$messages"' EXIT
-cargo build --locked -p snapctl-desktop --message-format=json-render-diagnostics > "$messages"
+cargo build --locked --profile "$profile" -p snapctl-desktop --message-format=json-render-diagnostics > "$messages"
 {
     IFS= read -r desktop
     IFS= read -r bridge
