@@ -14,7 +14,12 @@ if [[ $(stat -f %Su /dev/console) != "$(id -un)" ]]; then
     exit 1
 fi
 command -v ffprobe >/dev/null
-cargo build --locked -p snapctl-capture --example probe
-caffeinate -di "${CARGO_TARGET_DIR:-target}/debug/examples/probe" "$output" --fixture "$@"
+profile=${SNAPCTL_PROBE_PROFILE:-dev}
+build_dir=$profile
+[[ $profile != dev ]] || build_dir=debug
+if [[ ${SNAPCTL_PROBE_BUILT:-0} != 1 ]]; then
+    cargo build --locked --profile "$profile" -p snapctl-capture --example probe
+fi
+caffeinate -di "${CARGO_TARGET_DIR:-target}/$build_dir/examples/probe" "$output" --fixture "$@"
 ffprobe -v error -count_frames \
     -show_entries stream=codec_name,width,height,nb_read_frames,duration "$output"

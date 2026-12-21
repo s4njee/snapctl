@@ -230,8 +230,14 @@ Linux recording settings offer an opt-in mask selected on a frame from the appro
 
 - [ ] **E12.1** As a developer, I can run the benchmark suite below from a clean build. Save per-platform results and compare them with the previous release. Investigate regressions before advertising a preset.
 - [ ] **E12.2** As a user, I can install a Linux package and a signed, notarized arm64 macOS app without a development toolchain. Verify install, upgrade, uninstall, permissions and codec availability on clean machines. Evaluate Flatpak separately for portal and GPU access.
-- [ ] **E12.3** As a maintainer, I can reproduce the shipped dependency set. Record Rust, GPUI, media build flags and licenses, review [FFmpeg redistribution requirements](https://ffmpeg.org/legal.html) and codec distribution terms, and include notices. Choose an executable name that avoids colliding with [Canonical's snapctl](https://snapcraft.io/docs/how-to-guides/snap-development/use-snapctl/).
+- [x] **E12.3** As a maintainer, I can reproduce the shipped dependency set. Record Rust, GPUI, media build flags and licenses, review [FFmpeg redistribution requirements](https://ffmpeg.org/legal.html) and codec distribution terms, and include notices. Choose an executable name that avoids colliding with [Canonical's snapctl](https://snapcraft.io/docs/how-to-guides/snap-development/use-snapctl/).
 - [x] **E12.4** As a user, I can copy a sanitized diagnostics report showing OS, graphics adapter, encoder, negotiated formats, drops and error reasons. Preview the report before sharing. No automatic uploads.
+
+The release benchmark recorded the 1920 × 1080, 60 fps generated window on Linux for five seconds. FFprobe decoded 301 frames with both VA-API H.264 and x264. Both runs reported zero recorder drops, and the hardware run reported 301 staged frames and zero explicit app copies. The Mac was locked during this benchmark pass. The sustained, idle and sync exit tests remain open.
+
+The release inventory records the locked Rust graph, GPUI version, media build flags, and upstream notices. The Arch package installs `snapctl-recorder`. FFmpeg remains a separately installed dependency, and the distribution review still needs a project license decision.
+
+The Arch package and local arm64 macOS app built and passed the window lifecycle smoke tests. The M1 has no Developer ID Application identity, so notarization and clean-machine install, upgrade and permission tests remain open.
 
 The diagnostics preview uses typed recording data and excludes raw errors, paths, window names, and frames. Linux and macOS tests verified that path-like and multiline labels are omitted before the user can copy the report.
 

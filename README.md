@@ -91,3 +91,16 @@ printf '%s\n' "$probe_dir"
 On reconnect, read `probe.log` in the printed directory for encoder and decoded-frame diagnostics. The clip stays on the Mac.
 
 The Linux probe prefers the RX 9070 XT. Use `--encoder software` or pass a render device’s `/dev/dri/by-path/*-render` path to choose a named GPU. Choose a profile with `--codec h264`, `hevc`, `hevc10`, `av1` or `av110`. On macOS the writer passes NV12 surfaces to VideoToolbox and checks the active session's hardware property. A missing hardware path is an error. The Mac probe accepts `--codec h264` or `--codec hevc`, `--playback` for the generated tone, and `--copy` to exercise a diagnostic frame copy. The Linux probe reports the negotiated DMA-BUF or system-memory path, staged frames and explicit application copies. It reports queue overflow and late video frames separately from frame-rate conversion. Driver and compositor transfers remain outside these counters. The copy test forces a deep copy before encoding. The capture bar warns if video output stays behind the selected frame rate or video keeps dropping.
+
+
+## Release builds
+
+Run `scripts/benchmark.py target/dist/recording-baseline.json` from a graphical session to measure the generated-window recording path. Linux runs the hardware and software encoders on the same fixture. macOS runs hardware H.264 and HEVC. Pass `--previous` with a comparable report to display resource deltas. The benchmark independently decodes each clip and records CPU time, peak memory, frame counts, drops, and transfer counts.
+
+Run `scripts/package-linux.sh` on x86_64 Arch Linux or CachyOS to create a package under `target/dist`. The package installs `snapctl-recorder` to avoid the `snapctl` command supplied by snapd. [Snap documentation](https://snapcraft.io/docs/how-to-guides/snap-development/use-snapctl/)
+
+On Apple Silicon, run `scripts/package-macos.sh --local` for a test bundle. The `release` mode uses the Developer ID Application identity named by `SNAPCTL_SIGN_IDENTITY` and the `notarytool` Keychain profile named by `SNAPCTL_NOTARY_PROFILE`. It submits, staples, and verifies the bundle before creating the distribution archive. [Apple notarization documentation](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)
+
+The packages contain the locked Rust dependency inventory, available upstream license texts, and the IBM Plex notices. FFmpeg and FFprobe run as separately installed tools. The inventory records the detected FFmpeg build flags for codec qualification. Redistribution terms vary with the FFmpeg configuration and enabled codecs. The project license and distribution terms still need release review. [FFmpeg licensing information](https://ffmpeg.org/legal.html)
+
+Flatpak qualification requires a separate runtime with export tools available in the sandbox, portal-based capture, and verification of GPU render-device access, audio, and tray integration. [Flatpak sandbox permissions](https://docs.flatpak.org/en/latest/sandbox-permissions.html)
