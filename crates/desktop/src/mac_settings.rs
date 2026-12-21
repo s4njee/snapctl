@@ -5,7 +5,7 @@ use gpui::{
     WindowBounds, WindowOptions, div, prelude::*, px, size,
 };
 use snapctl_capture::macos::{Codec, Microphone};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use crate::theme::{self, Palette};
 
@@ -272,57 +272,5 @@ impl Render for Panel {
                 panel.child("The saved microphone is disconnected.")
             })
             .when_some(self.error.clone(), |panel, error| panel.child(error))
-    }
-}
-
-pub fn export_av1(cx: &mut App) {
-    crate::show(cx);
-    let picker = cx.prompt_for_paths(gpui::PathPromptOptions {
-        files: true,
-        directories: false,
-        multiple: false,
-        prompt: Some("Choose a recording to export as AV1".into()),
-    });
-    cx.spawn(async move |cx| {
-        let result = async {
-            let Some(input) = picker.await??.and_then(|paths| paths.into_iter().next()) else {
-                return Ok(None);
-            };
-            let suggestion = input.with_extension("webm");
-            let parent = input.parent().unwrap_or(Path::new("."));
-            let picker = cx.update(|app| {
-                app.prompt_for_new_path(
-                    parent,
-                    suggestion.file_name().and_then(|name| name.to_str()),
-                )
-            });
-            let Some(output) = picker.await?? else {
-                return Ok(None);
-            };
-            cx.update(|app| show_export_status(app, Ok("Exporting AV1…".into())));
-            cx.background_executor()
-                .spawn(async move {
-                    snapctl_capture::macos::export_av1(&input, &output)?;
-                    Ok::<_, anyhow::Error>(Some(format!("Exported {}", output.display())))
-                })
-                .await
-        }
-        .await;
-        cx.update(|app| match result {
-            Ok(Some(message)) => show_export_status(app, Ok(message)),
-            Ok(None) => {}
-            Err(error) => show_export_status(app, Err(error)),
-        });
-    })
-    .detach();
-}
-
-fn show_export_status(cx: &mut App, result: Result<String>) {
-    if let Some(bar) = cx
-        .windows()
-        .into_iter()
-        .find_map(|window| window.downcast::<crate::bar::CaptureBar>())
-    {
-        let _ = bar.update(cx, |bar, _, cx| bar.mac_notice(result, cx));
     }
 }

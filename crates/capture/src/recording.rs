@@ -317,7 +317,7 @@ pub struct Encoder {
 impl Encoder {
     pub fn name(&self) -> String {
         match &self.gpu {
-            Some(gpu) => format!("VA-API · {} ({})", gpu.name, gpu.node),
+            Some(gpu) => format!("Hardware · VA-API · {} ({})", gpu.name, gpu.node),
             None => format!("Software · {}", self.factory.name()),
         }
     }

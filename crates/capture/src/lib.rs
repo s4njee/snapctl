@@ -2,6 +2,8 @@
 use anyhow::{Context, Result, ensure};
 use std::path::Path;
 
+pub mod export;
+
 #[cfg(target_os = "macos")]
 pub mod macos;
 
@@ -41,9 +43,9 @@ pub struct LinuxOptions<'a> {
     pub control: Option<session_control::SessionControl>,
     pub include_cursor: bool,
     pub region_selector: Option<async_channel::Sender<RegionPrompt>>,
+    pub x11_selector: Option<async_channel::Sender<x11::Prompt>>,
     pub recording: recording::Settings,
 }
-    pub x11_selector: Option<async_channel::Sender<x11::Prompt>>,
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CaptureOutcome {

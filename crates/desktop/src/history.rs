@@ -346,7 +346,7 @@ pub fn trash(entry: &Entry) -> Result<()> {
 pub fn export(entry: &Entry, mut target: PathBuf) -> Result<PathBuf> {
     let source = entry.checked_path()?;
     target = std::path::absolute(target)?;
-    let wanted = if entry.video() { "mp4" } else { "png" };
+    let wanted = "png";
     if target.extension().is_none() {
         target.set_extension(wanted);
     }
@@ -369,37 +369,16 @@ pub fn export(entry: &Entry, mut target: PathBuf) -> Result<PathBuf> {
             "-i",
         ])
         .arg(source);
-    if entry.video() {
-        ffmpeg.args([
-            "-map",
-            "0:v:0",
-            "-map",
-            "0:a?",
-            "-c:v",
-            "libx264",
-            "-pix_fmt",
-            "yuv420p",
-            "-vf",
-            "pad=ceil(iw/2)*2:ceil(ih/2)*2",
-            "-c:a",
-            "aac",
-            "-movflags",
-            "+faststart",
-            "-f",
-            "mp4",
-        ]);
-    } else {
-        ffmpeg.args([
-            "-map",
-            "0:v:0",
-            "-frames:v",
-            "1",
-            "-c:v",
-            "png",
-            "-f",
-            "image2pipe",
-        ]);
-    }
+    ffmpeg.args([
+        "-map",
+        "0:v:0",
+        "-frames:v",
+        "1",
+        "-c:v",
+        "png",
+        "-f",
+        "image2pipe",
+    ]);
     let result = ffmpeg
         .arg(stage.path())
         .output()

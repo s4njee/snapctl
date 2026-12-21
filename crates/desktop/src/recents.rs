@@ -337,7 +337,7 @@ impl Recents {
                 .child(button(
                     "export",
                     if entry.video() {
-                        "Export MP4…"
+                        "Export Recording…"
                     } else {
                         "Export PNG…"
                     },
@@ -345,7 +345,18 @@ impl Recents {
                     false,
                     cx,
                     move |panel, _, cx| {
-                        panel.choose_output(export.clone(), true, cx);
+                        if export.video() {
+                            match export.checked_path() {
+                                Ok(path) => {
+                                    let source = path.to_path_buf();
+                                    cx.defer(move |app| crate::export_window::open(source, app));
+                                }
+                                Err(error) => panel.notice = Some(error.to_string()),
+                            }
+                            cx.notify();
+                        } else {
+                            panel.choose_output(export.clone(), true, cx);
+                        }
                     },
                 ))
                 .child(button(
@@ -505,6 +516,14 @@ impl Render for Recents {
                     false,
                     cx,
                     |panel, _, cx| panel.refresh(cx),
+                ))
+                .child(button(
+                    "export-file",
+                    "Export a File…",
+                    !self.busy,
+                    false,
+                    cx,
+                    |_, _, cx| cx.defer(crate::export_window::pick_source),
                 ))
                 .child(button(
                     "recovery",

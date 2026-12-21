@@ -119,57 +119,13 @@ pub struct Options<'a> {
 }
 
 pub fn export_av1(source: &Path, destination: &Path) -> Result<()> {
-    ensure!(source.is_file(), "Choose an existing video recording");
-    ensure!(!destination.try_exists()?, "Destination already exists");
-    ensure!(
-        destination
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("webm")),
-        "Use the .webm extension for AV1 export"
-    );
-    let parent = destination
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let stage = tempfile::Builder::new()
-        .prefix(".snapctl-av1-")
-        .tempdir_in(parent)?;
-    let output = stage.path().join("export.webm");
-    let ffmpeg = ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"]
-        .into_iter()
-        .find(|path| Path::new(path).is_file())
-        .unwrap_or("ffmpeg");
-    let result = Command::new(ffmpeg)
-        .args(["-nostdin", "-v", "error", "-i"])
-        .arg(source)
-        .args([
-            "-map",
-            "0:v:0",
-            "-map",
-            "0:a?",
-            "-c:v",
-            "libsvtav1",
-            "-preset",
-            "8",
-            "-crf",
-            "32",
-            "-pix_fmt",
-            "yuv420p",
-            "-c:a",
-            "libopus",
-            "-b:a",
-            "96k",
-        ])
-        .arg(&output)
-        .output()
-        .context("AV1 export requires FFmpeg with libsvtav1 and libopus")?;
-    ensure!(
-        result.status.success(),
-        "AV1 export failed. {}",
-        String::from_utf8_lossy(&result.stderr).trim()
-    );
-    std::fs::hard_link(&output, destination).context("Publish AV1 export")
+    let capabilities = crate::export::Capabilities::discover()?;
+    crate::export::transcode(
+        source,
+        destination,
+        crate::export::Preset::Av1Web,
+        &capabilities,
+    )
 }
 
 fn helper() -> PathBuf {

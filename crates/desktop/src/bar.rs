@@ -476,15 +476,6 @@ impl CaptureBar {
     }
 
     #[cfg(target_os = "macos")]
-    pub fn mac_notice(&mut self, result: anyhow::Result<String>, cx: &mut Context<Self>) {
-        self.message = Some(match result {
-            Ok(message) => Notice::Info(message),
-            Err(error) => Notice::Error(error.to_string()),
-        });
-        cx.notify();
-    }
-
-    #[cfg(target_os = "macos")]
     pub fn mac_pause(&self, cx: &mut Context<Self>) {
         if let Some(control) = &self.mac_control {
             control.toggle_pause();
@@ -755,6 +746,15 @@ impl CaptureBar {
                             .is_ok();
                         if !active || !exists {
                             break;
+                        }
+                    }
+                })
+                .detach();
+                Some(send)
+            } else {
+                None
+            };
+            #[cfg(target_os = "linux")]
             let x11_selector = {
                 let (send, receive) = async_channel::bounded(1);
                 let session = control.clone();
@@ -792,15 +792,6 @@ impl CaptureBar {
                 Some(send)
             };
             #[cfg(target_os = "linux")]
-                        }
-                    }
-                })
-                .detach();
-                Some(send)
-            } else {
-                None
-            };
-            #[cfg(target_os = "linux")]
             let screenshot_settings = cx.global::<ScreenshotSettings>().clone();
             #[cfg(target_os = "linux")]
             let clipboard = cx.global::<ImageClipboard>().clone();
@@ -825,7 +816,6 @@ impl CaptureBar {
                     .map_err(|_| anyhow::anyhow!("Source grant lock failed"))?;
                 #[cfg(target_os = "linux")]
                 if !_restore {
-                    x11_selector,
                     previous.forget();
                 }
                 #[cfg(target_os = "linux")]
@@ -835,6 +825,7 @@ impl CaptureBar {
                     control: Some(control),
                     include_cursor,
                     region_selector,
+                    x11_selector,
                     recording,
                 };
                 #[cfg(target_os = "linux")]
@@ -1218,10 +1209,6 @@ impl Render for CaptureBar {
     fn render(&mut self, window: &mut GpuiWindow, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = Palette::for_window(window, cx);
         let request = self.choices.request();
-        let hint = self.desktop.as_ref().map_or(hint, |desktop| {
-            desktop.source_hint(request.source, self.choices.include_cursor)
-        });
-        #[cfg(target_os = "linux")]
         let hint = match request.source {
             #[cfg(target_os = "linux")]
             Source::Region => "Choose a window or display, then select an area in its preview.",
@@ -1230,6 +1217,10 @@ impl Render for CaptureBar {
             Source::Window => "Choose one window in the system picker.",
             _ => "Choose a display. Move controls to a different display or use Hide.",
         };
+        #[cfg(target_os = "linux")]
+        let hint = self.desktop.as_ref().map_or(hint, |desktop| {
+            desktop.source_hint(request.source, self.choices.include_cursor)
+        });
         #[cfg(target_os = "linux")]
         let active_status = self.control.as_ref().map(|session| {
             let status = session.status();

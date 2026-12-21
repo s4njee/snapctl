@@ -3,6 +3,8 @@ mod appearance;
 #[cfg(target_os = "linux")]
 mod audio_settings;
 mod bar;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod export_window;
 #[cfg(target_os = "linux")]
 mod history;
 mod icons;
@@ -29,10 +31,10 @@ mod shortcuts;
 mod theme;
 #[cfg(target_os = "linux")]
 mod tray;
-
-use bar::CaptureBar;
 #[cfg(target_os = "linux")]
 mod x11_picker;
+
+use bar::CaptureBar;
 use gpui::{App, Bounds, QuitMode, WindowBounds, WindowOptions, prelude::*, px, size};
 use std::time::Duration;
 
@@ -70,10 +72,10 @@ fn show(cx: &mut App) {
 }
 
 fn main() {
-    let argument = std::env::args().nth(1);
-    let smoke = argument.as_deref() == Some("--smoke-test");
     #[cfg(target_os = "linux")]
     snapctl_capture::x11::initialize();
+    let argument = std::env::args().nth(1);
+    let smoke = argument.as_deref() == Some("--smoke-test");
     let app = gpui_platform::application();
     app.on_reopen(show);
     app.run(move |cx| {
